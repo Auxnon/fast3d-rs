@@ -136,7 +136,7 @@ fn bits(v: u32, pos: u32, n: u32) -> u32 {
 // `eval_combiner` (C_TEXEL0 -> secondCycle ? texVal1 : texVal0).
 
 // color_a: 4-bit. 0=COMBINED,1=TEXEL0,2=TEXEL1,3=PRIMITIVE,4=SHADE,5=ENVIRONMENT,6=ONE,7=NOISE,else ZERO
-fn color_a_rgb(idx: u32, t0: vec4<f32>, t1: vec4<f32>, shade: vec3<f32>, combined: vec3<f32>, prim: vec3<f32>, env: vec3<f32>) -> vec3<f32> {
+fn color_a_rgb(idx: u32, t0: vec4<f32>, t1: vec4<f32>, shade: vec3<f32>, combined: vec3<f32>, prim: vec3<f32>, env: vec3<f32>, noise: f32) -> vec3<f32> {
     let i = idx & 0xFu;
     if i == 0u { return combined; }
     if i == 1u { return t0.rgb; }
@@ -145,7 +145,7 @@ fn color_a_rgb(idx: u32, t0: vec4<f32>, t1: vec4<f32>, shade: vec3<f32>, combine
     if i == 4u { return shade; }
     if i == 5u { return env; }
     if i == 6u { return vec3<f32>(1.0); } // ONE
-    // 7=NOISE, else ZERO
+    if i == 7u { return vec3<f32>(noise); } // NOISE: one random value per pixel, the same in R, G and B
     return vec3<f32>(0.0);
 }
 
@@ -242,14 +242,14 @@ fn run_cycle(
     aa_idx: u32, ab_idx: u32, ac_idx: u32, ad_idx: u32,
     t0: vec4<f32>, t1: vec4<f32>, shade: vec4<f32>, combined: vec4<f32>,
     prim: vec4<f32>, env: vec4<f32>,
-    lod_fraction: f32, prim_lod_frac: f32,
+    lod_fraction: f32, prim_lod_frac: f32, noise: f32,
 ) -> CycleResult {
     let shade3  = shade.rgb;
     let comb3   = combined.rgb;
     let prim3   = prim.rgb;
     let env3    = env.rgb;
 
-    let a_rgb = color_a_rgb(ca_idx, t0, t1, shade3, comb3, prim3, env3);
+    let a_rgb = color_a_rgb(ca_idx, t0, t1, shade3, comb3, prim3, env3, noise);
     let b_rgb = color_b_rgb(cb_idx, t0, t1, shade3, comb3, prim3, env3);
     let c_rgb = color_c_rgb(cc_idx, t0, t1, shade3, shade.a, comb3, prim3, env3, prim.a, env.a, lod_fraction, prim_lod_frac);
     let d_rgb = color_d_rgb(cd_idx, t0, t1, shade3, comb3, prim3, env3);
@@ -479,6 +479,7 @@ fn eval_combiner(in: VsOut) -> CycleResult {
     var t1_cyc0 = select(sentinel1, texel1, use_tex1);
 
     let shade  = in.color;
+    let noise  = noise_value(vec2<u32>(in.clip_position.xy));
     let prim   = combiner.prim;
     let env    = combiner.env;
 
@@ -522,7 +523,7 @@ fn eval_combiner(in: VsOut) -> CycleResult {
     if combiner.cycle_type == 0u {
         // 1-cycle: no pipeline swap. TEXEL0 -> tex0, TEXEL1 -> t1_cyc0 (sentinel unless enabled).
         let zero4 = vec4<f32>(0.0);
-        result = run_cycle(ca1, cb1, cc1, cd1, aa1, ab1, ac1, ad1, texel, t1_cyc0, shade, zero4, prim, env, lod_fraction, prim_lod_frac);
+        result = run_cycle(ca1, cb1, cc1, cd1, aa1, ab1, ac1, ad1, texel, t1_cyc0, shade, zero4, prim, env, lod_fraction, prim_lod_frac, noise);
     } else {
         let ca0 = bits(l, 20u, 4u);
         let cb0 = bits(h, 28u, 4u);
@@ -534,19 +535,19 @@ fn eval_combiner(in: VsOut) -> CycleResult {
         let ad0 = bits(h, 9u, 3u);
         let zero4 = vec4<f32>(0.0);
         // Cycle 0 (secondCycle=false): TEXEL0 -> tex0, TEXEL1 -> tex1.
-        let r0 = run_cycle(ca0, cb0, cc0, cd0, aa0, ab0, ac0, ad0, texel, t1_cyc0, shade, zero4, prim, env, lod_fraction, prim_lod_frac);
+        let r0 = run_cycle(ca0, cb0, cc0, cd0, aa0, ab0, ac0, ad0, texel, t1_cyc0, shade, zero4, prim, env, lod_fraction, prim_lod_frac, noise);
         let combined0 = vec4<f32>(r0.rgb, r0.alpha);
         // The RDP pipeline reverses physical texture roles in the second cycle.
-        result = run_cycle(ca1, cb1, cc1, cd1, aa1, ab1, ac1, ad1, t1_cyc0, texel, shade, combined0, prim, env, lod_fraction, prim_lod_frac);
+        result = run_cycle(ca1, cb1, cc1, cd1, aa1, ab1, ac1, ad1, t1_cyc0, texel, shade, combined0, prim, env, lod_fraction, prim_lod_frac, noise);
         result.compare_alpha = r0.alpha;
     }
 
     return result;
 }
 
-// RT64 Random.hlsli initRand (16 rounds), followed by nextRandUint.
-fn dither_threshold(position: vec2<u32>) -> f32 {
-    var v0 = combiner.frame.x ^ combiner.frame.y;
+// RT64 Random.hlsli initRand (16 rounds), followed by nextRandUint, as 0..255.
+fn random_byte(position: vec2<u32>, stream: u32) -> u32 {
+    var v0 = combiner.frame.x ^ combiner.frame.y ^ stream;
     var v1 = position.x + combiner.frame.z * position.y;
     var sum = 0u;
     for (var n = 0u; n < 16u; n++) {
@@ -555,7 +556,17 @@ fn dither_threshold(position: vec2<u32>) -> f32 {
         v1 += ((v0 << 4u) + 0xad90777du) ^ (v0 + sum) ^ ((v0 >> 5u) + 0x7e95761eu);
     }
     let next = 1664525u * v0 + 1013904223u;
-    return (f32(next >> 24u) + 0.5) / 256.0;
+    return next >> 24u;
+}
+
+fn dither_threshold(position: vec2<u32>) -> f32 {
+    return (f32(random_byte(position, 0u)) + 0.5) / 256.0;
+}
+
+// The NOISE color input: a fresh 8-bit value per pixel and frame, from its own stream so it does not
+// line up with the alpha-dither threshold.
+fn noise_value(position: vec2<u32>) -> f32 {
+    return f32(random_byte(position, 0x6e6f6973u)) / 255.0;
 }
 
 fn alpha_discard(result: CycleResult, position: vec2<f32>) {

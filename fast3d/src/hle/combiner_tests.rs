@@ -63,8 +63,9 @@ fn filter_changes_split_material_snapshots() {
 }
 const SLOTS: [&str; 8] = ["CA", "CB", "CC", "CD", "AA", "AB", "AC", "AD"];
 const SUPPORT: [&[bool]; 8] = [
+    // A: NOISE (7) is wired.
     &[
-        true, true, true, true, true, true, true, false, true, true, true, true, true, true, true,
+        true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
         true,
     ],
     // B: KEY_CENTER (6) is wired; K4 (7) isn't.
@@ -192,9 +193,8 @@ fn combiner_support_matrix_all_slots() {
 #[test]
 fn combiner_rejects_unwired_cycle0() {
     let mut cycles = [FLAT; 2];
-    cycles[0][0] = 7;
     cycles[0][2] = 7;
-    cycles[1][0] = 7;
+    cycles[1][2] = 7;
     for loaded in [false, true] {
         let mut rdp = state(cycles, 1);
         if !loaded {
@@ -206,12 +206,12 @@ fn combiner_rejects_unwired_cycle0() {
             diags,
             vec![Diagnostic {
                 at: 0x1234,
-                kind: DiagKind::UnwiredSelector { slots: 0x0501 }
+                kind: DiagKind::UnwiredSelector { slots: 0x0404 }
             }],
             "both active cycles must contribute diagnostic slots before TMEM checks"
         );
         let display = diags[0].kind.to_string();
-        for name in ["cycle 0 CA", "cycle 0 CC", "cycle 1 CA"] {
+        for name in ["cycle 0 CC", "cycle 1 CC"] {
             assert!(
                 display.contains(name),
                 "diagnostic must name {name}: {display}"
@@ -262,19 +262,19 @@ fn combiner_texrect_uses_shared_validation() {
         assert_eq!(result.diags.len(), 1);
         assert_eq!(
             result.diags[0].kind,
-            DiagKind::UnwiredSelector { slots: 0x0100 }
+            DiagKind::UnwiredSelector { slots: 0x0400 }
         );
     }
     for cycle_type in 0..=1 {
         let mut cycles = [FLAT; 2];
-        cycles[cycle_type as usize ^ 1][0] = 7;
+        cycles[cycle_type as usize ^ 1][2] = 7;
         let mut rdp = state(cycles, cycle_type);
         rdp.texture_loaded = false;
         let triangle = material(&rdp, false);
         let rect = material(&rdp, true);
         assert!(
             rect.0.is_none(),
-            "TexRect must refuse an active NOISE selector before decoding"
+            "TexRect must refuse an active COMBINED_ALPHA selector before decoding"
         );
         assert_eq!(
             rect.1, triangle.1,
@@ -545,6 +545,47 @@ mod pixels {
         }
     }
 
+    /// A = NOISE, C = LOD_FRACTION (1.0), B = D = 0: every pixel shows the noise itself, which must
+    /// be grey (the same in R, G and B) and vary from pixel to pixel around the middle of the range.
+    #[test]
+    fn combiner_noise_input_renders() {
+        let (device, queue, dual) = headless_device();
+        let mut renderer = SceneRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm, 64, 64, dual);
+        let mut scene = scene();
+        for (cycle_type, cycles) in [
+            (0, [FLAT, [7, 8, 13, 7, 7, 7, 7, 6]]),
+            (1, [[7, 8, 13, 7, 7, 7, 7, 6], [0, 8, 13, 7, 7, 7, 7, 0]]),
+        ] {
+            let (mat, diags) = material(&state(cycles, cycle_type), false);
+            assert!(diags.is_empty(), "{diags:?}");
+            scene.materials = vec![mat.unwrap()];
+            scene.render_modes = vec![RenderMode {
+                blender_mux: 0x0a5f,
+                blend_class: BlendClass::DualSrc,
+                fallback_class: BlendClass::Replace,
+                ..Default::default()
+            }];
+            let pixels = render_to_pixels(&device, &queue, &mut renderer, &scene, 64, 64);
+            let mut values = Vec::new();
+            for y in 28..37 {
+                for x in 28..37 {
+                    let [r, g, b, _] = pixel(&pixels, 64, x, y);
+                    assert!(r == g && g == b, "noise must be grey: {r} {g} {b} at {x},{y}");
+                    values.push(r as u32);
+                }
+            }
+            let mut distinct = values.clone();
+            distinct.sort();
+            distinct.dedup();
+            let mean = values.iter().sum::<u32>() / values.len() as u32;
+            assert!(
+                distinct.len() > 40 && (80..=176).contains(&mean),
+                "cycle type {cycle_type}: {} distinct values, mean {mean}",
+                distinct.len()
+            );
+        }
+    }
+
     #[test]
     fn combiner_alpha_color_inputs_render() {
         check_cases(
@@ -569,7 +610,8 @@ mod pixels {
         for cycle in 0..2 {
             for (slot, encodings) in SUPPORT.iter().enumerate() {
                 for (encoding, &supported) in encodings.iter().enumerate() {
-                    if !supported {
+                    // NOISE (A=7) has no single expected value: `combiner_noise_input_renders`.
+                    if !supported || (slot == 0 && encoding == 7) {
                         continue;
                     }
                     let mut cycles = [[3, 8, 5, 7, 3, 7, 5, 7], [8, 8, 16, 0, 7, 7, 7, 0]];

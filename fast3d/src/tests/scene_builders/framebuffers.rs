@@ -127,10 +127,11 @@ pub(crate) fn texrect(f: &Fixture) -> Built {
                 gdp_set_cycle_type(1),
                 gdp_set_render_mode(G_RM_OPA_SURF, G_RM_OPA_SURF2),
                 gdp_set_combine_lerp(
+                    // C = COMBINED_ALPHA (7) is not wired.
                     CcPass {
-                        a: 7,
+                        a: 4,
                         b: ZERO_C,
-                        c: 4,
+                        c: 7,
                         d: ZERO_C,
                     },
                     alpha(6),

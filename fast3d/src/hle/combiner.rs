@@ -79,6 +79,8 @@ impl ColorIn {
                 // uniform carries. Gauntlet Legends sets scale 0xFF to multiply by one.
                 | ColorIn::KeyCenter
                 | ColorIn::KeyScale
+                // NOISE (A): a per-pixel random value, `noise_value` in the WGSL prelude.
+                | ColorIn::Noise
         )
     }
 }
