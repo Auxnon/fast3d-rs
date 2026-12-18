@@ -46,6 +46,9 @@ pub struct RenderMode {
     pub fog: bool,
     pub alpha_compare: AlphaCompare,
     pub cvg_x_alpha: bool,
+    /// G_TP_NONE (othermode H bit 19 clear): the RDP skips the perspective divide, which on
+    /// hardware halves a triangle's texture coordinates. Majora's Mask draws its sun this way.
+    pub texture_persp_off: bool,
 }
 
 /// Decode the RDP othermode low word into a `RenderMode`. `geom` supplies the G_FOG bit.
@@ -89,6 +92,7 @@ pub fn decode_render_mode(other_mode_l: u32, other_mode_h: u32, geom: u32) -> Re
         fog: (geom & crate::hle::consts::G_FOG != 0) || fog_from_mux,
         alpha_compare,
         cvg_x_alpha: other_mode_l & CVG_X_ALPHA != 0,
+        texture_persp_off: other_mode_h & (1 << 19) == 0,
     }
 }
 

@@ -399,3 +399,16 @@ fn tile_detail_applies_independent_sampling_pixels() {
         [48, 48, 48, 255],
     );
 }
+
+/// G_TP_NONE triangles sample at half their texture coordinates (RT64's `perspCorrectionMod`);
+/// Majora's Mask's sun depends on it. Texel (x, y) holds 16x + 32y.
+#[test]
+fn texture_perspective_off_halves_triangle_coordinates_pixels() {
+    for (persp_off, texel) in [(false, 16 * 5 + 32 * 2), (true, 16 * 2 + 32)] {
+        let mut scene = scene(&rdp(tile()), [5.0, 2.0], 0);
+        for mode in &mut scene.render_modes {
+            mode.texture_persp_off = persp_off;
+        }
+        assert_probe(&scene, [texel, texel, texel, 255]);
+    }
+}

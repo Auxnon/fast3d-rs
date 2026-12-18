@@ -668,6 +668,32 @@ mod phase3_tests {
         assert_eq!(scale, [0.015625, 0.0078125]);
     }
 
+    /// TEXTPERSP reads as G_TP_PERSP until a list writes it; an explicit G_TP_NONE marks the
+    /// render mode so its triangles sample at half their coordinates.
+    #[test]
+    fn texture_perspective_off_only_when_written() {
+        const VTX: usize = 0x40;
+        for (set, persp_off) in [(None, false), (Some(1u32 << 19), false), (Some(0), true)] {
+            let mut bytes = vec![0; ENTRY];
+            bytes[VTX..VTX + 16].copy_from_slice(&vertex().to_bytes());
+            let mut commands = Vec::new();
+            if let Some(value) = set {
+                commands.push(n64_gbi::encode::gsp_setothermode_h_f3d(19, 1, value));
+            }
+            commands.extend([
+                shaded_combine(),
+                gsp_vertex_f3d(0, 1, VTX as u32),
+                gsp_1triangle_f3d(0, 0, 0),
+                gsp_enddl_f3d(),
+            ]);
+            let result = run(bytes, &commands);
+            assert_eq!(
+                result.scene.render_modes[0].texture_persp_off, persp_off,
+                "TEXTPERSP written as {set:?}"
+            );
+        }
+    }
+
     #[test]
     fn raw_othermode_handlers_publish_cycle_and_render_mode() {
         const VTX: usize = 0x40;
@@ -692,7 +718,8 @@ mod phase3_tests {
             result.scene.render_modes[0],
             crate::hle::blender::decode_render_mode(
                 render_mode,
-                G_CYC_2CYCLE << 20,
+                // The list never writes TEXTPERSP, which therefore reads as G_TP_PERSP.
+                (G_CYC_2CYCLE << 20) | (1 << 19),
                 result.geometry_mode,
             )
         );

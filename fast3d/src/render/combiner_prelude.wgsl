@@ -453,9 +453,16 @@ fn eval_combiner(in: VsOut) -> CycleResult {
     // branch below — WGSL `dpdx`/`dpdy` must not sit behind non-uniform control flow. `in.uv` is
     // the texel-space level-0 triangle texcoord (see compute_lod's doc comment for why no extra
     // tcScale is needed).
-    let ddx_uv = dpdx(in.uv);
-    let ddy_uv = dpdy(in.uv);
-    let uv = in.uv * combiner.inv_tex_size.xy * vec2<f32>(tile_sampling[0].image.xy);
+    // Triangles drawn without the perspective divide (G_TP_NONE) sample at half their texture
+    // coordinates, carried in inv_tex_size.w (0 reads as 1; rectangles never scale).
+    var uv_scale = 1.0;
+    if combiner.is_rect == 0u && combiner.inv_tex_size.w > 0.0 {
+        uv_scale = combiner.inv_tex_size.w;
+    }
+    let tex_uv = in.uv * uv_scale;
+    let ddx_uv = dpdx(tex_uv);
+    let ddy_uv = dpdy(tex_uv);
+    let uv = tex_uv * combiner.inv_tex_size.xy * vec2<f32>(tile_sampling[0].image.xy);
 
     let l = combiner.combine_l;
     let h = combiner.combine_h;

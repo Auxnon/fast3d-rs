@@ -51,6 +51,9 @@ pub struct Rdp {
     pub other_mode_h: u32,             // authoritative; cycle type at (h>>20)&3
     // Zero encodes G_TC_CONV, but an unwritten TEXTCONV field keeps legacy lists renderable.
     pub texture_conversion_set: bool,
+    // Zero in bit 19 is G_TP_NONE, but an unwritten TEXTPERSP field reads as G_TP_PERSP (RT64's
+    // F3DEX2 starts othermode H at 0x080CFF), so synthetic lists that never set it stay perspective.
+    pub texture_persp_set: bool,
     pub other_mode_l: u32, // RDP othermode low word: blender mux + z-mode + render flags
     pub fog_color: [u8; 4], // G_SETFOGCOLOR RGBA8
     pub fog_mul: i16,      // gSPFogPosition fm
@@ -89,6 +92,15 @@ pub struct Rdp {
 }
 
 impl Rdp {
+    /// Othermode H as the render mode sees it: an unwritten TEXTPERSP field reads as G_TP_PERSP.
+    pub fn render_other_mode_h(&self) -> u32 {
+        if self.texture_persp_set {
+            self.other_mode_h
+        } else {
+            self.other_mode_h | (1 << 19)
+        }
+    }
+
     /// G_MDSFT_TEXTLOD (othermode_h bit 16): true = G_TL_LOD (LOD / mipmapping enabled). N64
     /// othermode_h layout.
     pub fn lod_enable(&self) -> bool {
@@ -147,6 +159,7 @@ fn rdp_set_other_mode<M: Rdram>(c: &Cmd, cx: &mut Ctx<M>) {
     // G_RDPSETOTHERMODE: w0 low 24 bits → other_mode_h field; w1 → other_mode_l.
     cx.rdp.other_mode_h = c.w0 & 0x00FF_FFFF;
     cx.rdp.texture_conversion_set = true;
+    cx.rdp.texture_persp_set = true;
     cx.rdp.other_mode_l = c.w1;
     cx.rsp.material_dirty = true;
 }

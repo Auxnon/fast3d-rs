@@ -550,7 +550,8 @@ mod pixels {
     #[test]
     fn combiner_noise_input_renders() {
         let (device, queue, dual) = headless_device();
-        let mut renderer = SceneRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm, 64, 64, dual);
+        let mut renderer =
+            SceneRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm, 64, 64, dual);
         let mut scene = scene();
         for (cycle_type, cycles) in [
             (0, [FLAT, [7, 8, 13, 7, 7, 7, 7, 6]]),
@@ -570,7 +571,10 @@ mod pixels {
             for y in 28..37 {
                 for x in 28..37 {
                     let [r, g, b, _] = pixel(&pixels, 64, x, y);
-                    assert!(r == g && g == b, "noise must be grey: {r} {g} {b} at {x},{y}");
+                    assert!(
+                        r == g && g == b,
+                        "noise must be grey: {r} {g} {b} at {x},{y}"
+                    );
                     values.push(r as u32);
                 }
             }

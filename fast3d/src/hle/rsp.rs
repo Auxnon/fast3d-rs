@@ -959,6 +959,7 @@ impl Rsp {
         };
         rdp.other_mode_h = (rdp.other_mode_h & !mask) | data;
         rdp.texture_conversion_set |= (mask | data) & (7 << 9) != 0;
+        rdp.texture_persp_set |= (mask | data) & (1 << 19) != 0;
     }
 
     pub fn set_texture_image(
@@ -1184,7 +1185,11 @@ pub(crate) fn snapshot_run(
     };
 
     // --- Render mode (decoded every call; cheap, no texture) ---
-    let rm = crate::hle::blender::decode_render_mode(rdp.other_mode_l, rdp.other_mode_h, rsp.geom);
+    let rm = crate::hle::blender::decode_render_mode(
+        rdp.other_mode_l,
+        rdp.render_other_mode_h(),
+        rsp.geom,
+    );
     let render_mode_index = if rsp.last_render_mode == Some(rm) {
         // Same render mode: reuse the existing index (dedup).
         rsp.last_render_mode_index.unwrap()
@@ -1328,7 +1333,11 @@ pub(crate) fn snapshot_rect_run(
             (scene.materials.len() - 1) as u32
         }
     };
-    let rm = crate::hle::blender::decode_render_mode(rdp.other_mode_l, rdp.other_mode_h, rsp.geom);
+    let rm = crate::hle::blender::decode_render_mode(
+        rdp.other_mode_l,
+        rdp.render_other_mode_h(),
+        rsp.geom,
+    );
     let render_mode_index = match scene.render_modes.last() {
         Some(last) if *last == rm => (scene.render_modes.len() - 1) as u32,
         _ => {

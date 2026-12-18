@@ -168,7 +168,8 @@ pub struct CombinerUniform {
     pub blend_color: [f32; 4], // blend color RGBA, normalized 0..1 (from mat.blend_color / G_SETBLENDCOLOR)
     pub fog_color: [f32; 4],   // normalized draw fog color RGBA
     /// `.xy` = 1/(tex_w, tex_h) for texel-space triangle and rectangle coordinates.
-    /// `.z` = 1 for rectangles, 0 for triangles; `.w` is padding.
+    /// `.z` = 1 for rectangles, 0 for triangles; `.w` = triangle texture-coordinate multiplier
+    /// (`triangle_uv_scale`; 0 reads as 1).
     pub inv_tex_size: [f32; 4],
     /// TEXEL1 mirror of `inv_tex_size` (second-texture params). `.xy` = 1/(tex1_w, tex1_h); `.z` =
     /// `tex_enable1` (1.0 when the material carries a second texture — `tile_count == 2` — else 0.0);
@@ -687,6 +688,17 @@ fn screen_quad(
     let bl = v(left, bottom, uv[3]);
     // Two triangles covering the quad; winding is irrelevant (rects draw cull-disabled).
     [tl, bl, br, tl, br, tr]
+}
+
+/// Texture-coordinate multiplier for a triangle, carried in `inv_tex_size.w` (0 reads as 1).
+/// Without the perspective divide (G_TP_NONE) hardware samples at half the coordinates; RT64
+/// applies the same 0.5 (`perspCorrectionMod` in its TextureSampler.hlsli). Rectangles never do.
+pub fn triangle_uv_scale(mode: &crate::hle::RenderMode) -> f32 {
+    if mode.texture_persp_off {
+        0.5
+    } else {
+        1.0
+    }
 }
 
 /// Normalize texel-space triangle UVs using the tile dimensions captured at draw time.

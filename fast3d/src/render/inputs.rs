@@ -302,6 +302,7 @@ impl<'a> RenderInputs<'a> {
                                     let mut uniform =
                                         CombinerUniform::from_run(mat, mode, run.fog_color);
                                     uniform.inv_tex_size = super::triangle_inv_tex_size(mat);
+                                    uniform.inv_tex_size[3] = super::triangle_uv_scale(mode);
                                     uniform.set_prim_depth(mode, run.prim_depth);
                                     // Without a depth buffer there's nothing to test against,
                                     // so the guarded triangles draw.
