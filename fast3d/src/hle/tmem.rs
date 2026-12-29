@@ -76,6 +76,8 @@ struct BlockLoad {
     base: u16,
     live_bytes: u16,
     linear: bool,
+    /// The load's DXT, which says how many words the game laid out per row (0 when unknown).
+    dxt: u32,
 }
 
 impl Default for Tmem {
@@ -129,6 +131,7 @@ impl Tmem {
                 base,
                 live_bytes,
                 linear,
+                dxt: 0,
             })
             .collect();
         tmem
@@ -224,6 +227,24 @@ impl Tmem {
             }
         }
         None
+    }
+
+    /// Whether the LoadBlock under `tile` laid its rows out `tile.line` words apart, as the
+    /// hardware reads them, rather than packed: its DXT steps exactly one tile line per row, and
+    /// differs from the DXT libultra's `CALC_DXT` gives a packed row (whole words, rounded down).
+    /// A packed row whose width isn't a whole word is read linearly for compatibility; a padded
+    /// one, such as a 17-byte row the game pads to 24, must be read through the tile line.
+    pub(crate) fn block_rows_follow_line(&self, tile: &TileDescriptor) -> bool {
+        let mask = if tile.fmt == 2 { MASK16 } else { MASK8 };
+        let base = (usize::from(tile.tmem_addr) << 3) & mask;
+        let Some(slot) = self.sources[base].block() else {
+            return false;
+        };
+        let dxt = self.blocks[slot].dxt;
+        let line = u32::from(tile.line);
+        let row_bytes = (u32::from(tile.width.max(1)) << tile.siz.min(2)).div_ceil(2);
+        let packed_words = (row_bytes / 8).max(1);
+        line != 0 && dxt == DXT_SWAP.div_ceil(line) && dxt != DXT_SWAP.div_ceil(packed_words)
     }
 
     pub(crate) fn tile_contains_block(&self, tile: &TileDescriptor) -> bool {
@@ -371,6 +392,7 @@ impl Tmem {
             base: tmem_addr as u16,
             live_bytes: 0,
             linear: !rgba32,
+            dxt,
         };
         let slot = if let Some(slot) = self.blocks.iter().position(|block| block.live_bytes == 0) {
             self.blocks[slot] = block;

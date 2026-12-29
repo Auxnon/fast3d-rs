@@ -669,10 +669,7 @@ impl Renderer {
         images.dedup();
         let mut written = false;
         for image in images {
-            let Some(bytes) = self
-                .inner
-                .read_back_color(&self.device, &self.queue, image)
-            else {
+            let Some(bytes) = self.inner.read_back_color(&self.device, &self.queue, image) else {
                 continue;
             };
             if mem.write_bytes(image.address, &bytes).is_ok() {

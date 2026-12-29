@@ -372,6 +372,13 @@ impl<'a> RenderInputs<'a> {
                                         None => super::triangle_inv_tex_size(mat),
                                     };
                                     uniform.inv_tex_size[2] = 1.0;
+                                    uniform.rect_grid = super::texrect_grid(
+                                        rect,
+                                        (*uls, *ult),
+                                        (*dsdx, *dtdy),
+                                        *copy_mode,
+                                        mat.filter_mode,
+                                    );
                                     inputs.rectangles.extend_from_slice(&super::texrect_quad(
                                         rect,
                                         (*uls, *ult),

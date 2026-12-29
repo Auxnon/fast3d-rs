@@ -87,6 +87,8 @@ struct Combiner {
     z_test_compare:  u32,       // 1 when a z-tested draw also compares its own depth (Z_CMP)
     key_center:      vec4<f32>, // G_SETKEYR/GB centers (.rgb, 0..1): the KEY_CENTER color input
     key_scale:       vec4<f32>, // G_SETKEYR/GB scales (.rgb, 0..1): the KEY_SCALE color input
+    rect_grid:       vec4<f32>, // whole-texel bilinear rectangle: .xy = first corner's texel
+                                // coordinate, .zw = step per pixel; zero steps otherwise
 };
 
 @group(0) @binding(0) var tex0:  texture_2d<f32>;
@@ -462,7 +464,17 @@ fn eval_combiner(in: VsOut) -> CycleResult {
     let tex_uv = in.uv * uv_scale;
     let ddx_uv = dpdx(tex_uv);
     let ddy_uv = dpdy(tex_uv);
-    let uv = tex_uv * combiner.inv_tex_size.xy * vec2<f32>(tile_sampling[0].image.xy);
+    // The RDP samples a rectangle at each pixel's corner, where a whole-texel step lands on a
+    // texel. The fragment center sits half a pixel further in and would blend half of the next
+    // texel, which in a sprite sheet is the next sprite. Each axis of a rectangle's texture
+    // coordinate follows one screen axis, so snap each back to its pixel's corner.
+    var grid_uv = tex_uv;
+    let grid_step = combiner.rect_grid.zw;
+    if combiner.is_rect != 0u && all(grid_step != vec2<f32>(0.0)) {
+        let origin = combiner.rect_grid.xy;
+        grid_uv = origin + floor((tex_uv - origin) / grid_step) * grid_step;
+    }
+    let uv = grid_uv * combiner.inv_tex_size.xy * vec2<f32>(tile_sampling[0].image.xy);
 
     let l = combiner.combine_l;
     let h = combiner.combine_h;

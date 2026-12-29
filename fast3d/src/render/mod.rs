@@ -208,8 +208,14 @@ pub struct CombinerUniform {
     /// KEY_CENTER and KEY_SCALE color-combiner inputs.
     pub key_center: [f32; 4],
     pub key_scale: [f32; 4],
+    /// A bilinear textured rectangle that steps whole texels per pixel: `.xy` = its texture
+    /// coordinate at the first pixel's corner, `.zw` = the step per pixel. The shader samples
+    /// at the pixel's corner, as the RDP does, rather than at the fragment center half a pixel
+    /// in, so a 1:1 copy neither blurs nor blends in the next sprite of its sheet. Zero steps
+    /// for any other draw.
+    pub rect_grid: [f32; 4],
 }
-const _: () = assert!(std::mem::size_of::<CombinerUniform>() == 224);
+const _: () = assert!(std::mem::size_of::<CombinerUniform>() == 240);
 
 impl CombinerUniform {
     /// Uses `depth` for the whole draw when the render mode selects G_ZS_PRIM.
@@ -330,6 +336,7 @@ impl CombinerUniform {
                 f32::from(mat.key[2].scale) / 255.0,
                 0.0,
             ],
+            rect_grid: [0.0; 4],
         }
     }
 
@@ -420,6 +427,7 @@ impl CombinerUniform {
             vertex_z_test: [0; 2],
             key_center: [0.0; 4],
             key_scale: [0.0; 4],
+            rect_grid: [0.0; 4],
         }
     }
 
@@ -459,6 +467,7 @@ impl CombinerUniform {
             vertex_z_test: [0; 2],
             key_center: [0.0; 4],
             key_scale: [0.0; 4],
+            rect_grid: [0.0; 4],
         }
     }
 }
@@ -469,7 +478,7 @@ mod tests {
 
     #[test]
     fn tile_sampling_uniform_and_shaders_fit_webgpu() {
-        assert_eq!(std::mem::size_of::<CombinerUniform>(), 224);
+        assert_eq!(std::mem::size_of::<CombinerUniform>(), 240);
         assert_eq!(std::mem::size_of::<TileSamplingArray>(), 960);
         let limits = wgpu::Limits::default();
         assert!(
@@ -716,6 +725,42 @@ pub fn triangle_inv_tex_size(mat: &crate::hle::Material) -> [f32; 4] {
     }
 }
 
+/// The texture coordinate at a textured rectangle's first pixel, in texels.
+fn texrect_origin(
+    rect: &crate::hle::TexRectBounds,
+    base: (i16, i16),
+    step: (i16, i16),
+    copy_mode: bool,
+) -> (f32, f32) {
+    let t_offset = if !copy_mode && rect.uly & 3 != 0 {
+        (i64::from(step.1) >> 5) as f32 / 32.0
+    } else {
+        0.0
+    };
+    (
+        f32::from(base.0) / 32.0,
+        f32::from(base.1) / 32.0 + t_offset,
+    )
+}
+
+/// `CombinerUniform::rect_grid` for a textured rectangle: set only for a filtered
+/// (non-point, non-COPY) rectangle whose steps are whole texels, where the RDP's corner
+/// sample always lands on a texel and an upscaled fragment would otherwise blend in the next.
+fn texrect_grid(
+    rect: &crate::hle::TexRectBounds,
+    base: (i16, i16),
+    step: (i16, i16),
+    copy_mode: bool,
+    filter_mode: u32,
+) -> [f32; 4] {
+    let whole = |v: i16| v != 0 && v % 1024 == 0;
+    if copy_mode || filter_mode == 0 || !whole(step.0) || !whole(step.1) {
+        return [0.0; 4];
+    }
+    let (s0, t0) = texrect_origin(rect, base, step, copy_mode);
+    [s0, t0, f32::from(step.0 / 1024), f32::from(step.1 / 1024)]
+}
+
 fn texrect_quad(
     rect: &crate::hle::TexRectBounds,
     base: (i16, i16),
@@ -748,15 +793,9 @@ fn texrect_quad(
     let endpoint = |base: i16, step: i64, pixels: i64| {
         (((i64::from(base) << 7) + step * (pixels << 2)) >> 7) as f32 / 32.0
     };
-    let t_offset = if !copy_mode && rect.uly & 3 != 0 {
-        (dt >> 5) as f32 / 32.0
-    } else {
-        0.0
-    };
-    let s0 = f32::from(base.0) / 32.0;
-    let t0 = f32::from(base.1) / 32.0 + t_offset;
+    let (s0, t0) = texrect_origin(rect, base, step, copy_mode);
     let s1 = endpoint(base.0, ds, sw);
-    let t1 = endpoint(base.1, dt, th) + t_offset;
+    let t1 = endpoint(base.1, dt, th) + (t0 - f32::from(base.1) / 32.0);
     let uv = if flip {
         [[s0, t0], [s0, t1], [s1, t1], [s1, t0]]
     } else {

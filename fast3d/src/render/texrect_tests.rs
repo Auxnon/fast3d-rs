@@ -369,3 +369,94 @@ fn coverage_rect_sampling_origin() {
         }
     }
 }
+
+/// A bilinear rectangle that steps whole texels per pixel samples each pixel's corner, as the
+/// RDP does, so every pixel shows exactly one texel. Sampling the pixel center instead blends
+/// each texel with the next one, which in a sprite sheet is the next sprite.
+#[test]
+fn bilinear_whole_texel_rect_shows_whole_texels() {
+    use crate::hle::{ColorImage, FramebufferPair, Scissor};
+    use crate::tests::common::{pixel, render_to_pixels, scene_from_fixture};
+
+    let (device, queue) = headless_device_forced_fallback();
+    let mut renderer = SceneRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm, 64, 64, false);
+    for cycle in [0, 1] {
+        for (flip, base, step) in [
+            (false, [0, 0], [1024, 1024]),
+            (true, [0, 0], [1024, 1024]),
+            (false, [15 * 32, 0], [-1024, 1024]),
+            (false, [0, 0], [2048, 1024]),
+        ] {
+            let mut scene = scene_from_fixture("framebuffer-extent--white1");
+            let mat = &mut scene.materials[0];
+            mat.tex_enable = true;
+            mat.tex_w = 16;
+            mat.tex_h = 16;
+            mat.cycle_type = cycle;
+            mat.filter_mode = 2;
+            mat.texture = (0..16)
+                .flat_map(|y| (0..16).flat_map(move |x| [x * 16, y * 16, 64, 255]))
+                .collect::<Vec<_>>()
+                .into();
+            mat.sampling = crate::hle::tile_sampling::TileSampling::from_tile(
+                &crate::hle::rdp::TileDescriptor {
+                    width: 16,
+                    height: 16,
+                    cms: 2,
+                    cmt: 2,
+                    ..Default::default()
+                },
+                0,
+            );
+            let color = |d| CcPass {
+                a: 31,
+                b: 31,
+                c: 31,
+                d,
+            };
+            let alpha = |d| CcPass {
+                a: 7,
+                b: 7,
+                c: 7,
+                d,
+            };
+            let (combine_l, combine_h) = gdp_set_combine_lerp(
+                color(1),
+                alpha(1),
+                color(u32::from(cycle == 0)),
+                alpha(u32::from(cycle == 0)),
+            );
+            mat.selectors = crate::hle::combiner::decode_combine(combine_l, combine_h);
+            scene.framebuffer_pairs = vec![FramebufferPair {
+                color_image: ColorImage {
+                    fmt: 0,
+                    siz: 3,
+                    width: 64,
+                    addr: 0x10000,
+                },
+                ops: vec![decode([32, 32, 64, 64], base, step, cycle, flip)],
+                active_scissor: Scissor {
+                    lrx: 64,
+                    lry: 64,
+                    ..Default::default()
+                },
+                size_extent: (64, 64),
+                ..Default::default()
+            }];
+            let pixels = render_to_pixels(&device, &queue, &mut renderer, &scene, 64, 64);
+            for y in 8..16 {
+                for x in 8..16 {
+                    let (nx, ny) = ((x - 8) as i32, (y - 8) as i32);
+                    let (k_s, k_t) = if flip { (ny, nx) } else { (nx, ny) };
+                    let s = base[0] as i32 / 32 + k_s * step[0] as i32 / 1024;
+                    let t = base[1] as i32 / 32 + k_t * step[1] as i32 / 1024;
+                    assert_eq!(
+                        pixel(&pixels, 64, x, y),
+                        [(s * 16) as u8, (t * 16) as u8, 64, 255],
+                        "cycle {cycle}, flip {flip}, step {step:?}, ({x},{y})"
+                    );
+                }
+            }
+        }
+    }
+}

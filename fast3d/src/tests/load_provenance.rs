@@ -447,3 +447,26 @@ fn load_provenance_survives_task_boundaries_without_original_rdram() {
         }
     }
 }
+
+/// A 12-byte I8 row is not a whole TMEM word. LoadBlock with a DXT of one tile line (two
+/// words) per row means the game padded each row to 16 bytes, so the hardware reads row `y`
+/// from `16 * y`. libultra's DXT for a packed 12-byte row (one word) keeps the linear read.
+#[test]
+fn load_provenance_padded_block_rows_follow_the_tile_line() {
+    let source: Vec<u8> = (0..48).collect();
+    for (dxt, expected) in [
+        (
+            1024,
+            (0..3)
+                .flat_map(|row| (row * 16..row * 16 + 12).map(|v| v as u8))
+                .collect::<Vec<_>>(),
+        ),
+        (2048, (0..36).collect()),
+    ] {
+        let mut state = narrow_state(0);
+        state.tiles[0].width = 12;
+        state.tiles[0].line = 2;
+        state.tmem_bank.write_block(&source, 0, 0, dxt, 6, 1);
+        assert_eq!(intensities(&decode(&state).unwrap()), expected, "dxt {dxt}");
+    }
+}

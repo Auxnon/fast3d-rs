@@ -612,6 +612,7 @@ pub(crate) fn tile_takes_faithful_path(
     let row_bits = (tex_w as usize) << (tile.siz + 2);
     row_bits.is_multiple_of(64)
         || !rdp.tmem_bank.tile_contains_block(tile)
+        || rdp.tmem_bank.block_rows_follow_line(tile)
         || TileSampling::from_tile(tile, 0).image[2] == 1
 }
 

@@ -27,7 +27,8 @@ pub(crate) fn to_guest(
         return None;
     }
     let scale = f64::from(width) / f64::from(guest_width);
-    let source = |guest: u32, limit: u32| (((f64::from(guest) + 0.5) * scale) as u32).min(limit - 1);
+    let source =
+        |guest: u32, limit: u32| (((f64::from(guest) + 0.5) * scale) as u32).min(limit - 1);
     let bytes_per_pixel = if image.layout.siz == 2 { 2 } else { 4 };
     let mut out = Vec::with_capacity((guest_width * guest_height) as usize * bytes_per_pixel);
     for y in 0..guest_height {
@@ -155,10 +156,7 @@ mod tests {
     #[test]
     fn rgba32_is_copied_and_other_formats_refused() {
         let pixels = [1, 2, 3, 4, 5, 6, 7, 8];
-        assert_eq!(
-            to_guest(&pixels, 2, 1, 8, image(3, 2, 1)).unwrap(),
-            pixels
-        );
+        assert_eq!(to_guest(&pixels, 2, 1, 8, image(3, 2, 1)).unwrap(), pixels);
         assert_eq!(to_guest(&pixels, 2, 1, 8, image(1, 2, 1)), None);
         let mut indexed = image(2, 2, 1);
         indexed.layout.fmt = 2;
