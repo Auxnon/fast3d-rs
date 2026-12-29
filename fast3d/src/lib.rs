@@ -641,9 +641,57 @@ impl Renderer {
         }
     }
 
+    /// Writes back every image drawn by an earlier task that `result`'s walk failed to load
+    /// into TMEM, and forgets it as a target so loads read memory. Whether any was written.
+    fn write_back_loaded_images(
+        &mut self,
+        mem: &(impl Rdram + ?Sized),
+        result: &crate::hle::interp::InterpResult,
+    ) -> bool {
+        let mut images: Vec<_> = result
+            .diags
+            .iter()
+            .filter_map(|diag| match diag.kind {
+                DiagKind::UnsupportedFramebufferAccess {
+                    address,
+                    reason: crate::diag::FramebufferAccess::TextureLoad,
+                } => self
+                    .inner
+                    .target_descriptors
+                    .overlap(address, 1)
+                    .ok()
+                    .flatten()
+                    .filter(|image| !image.depth),
+                _ => None,
+            })
+            .collect();
+        images.sort_by_key(|image| image.address);
+        images.dedup();
+        let mut written = false;
+        for image in images {
+            let Some(bytes) = self
+                .inner
+                .read_back_color(&self.device, &self.queue, image)
+            else {
+                continue;
+            };
+            if mem.write_bytes(image.address, &bytes).is_ok() {
+                log::info!(
+                    "wrote back the {}x{} image at {:#x} for a texture load",
+                    image.layout.width,
+                    image.height,
+                    image.address
+                );
+                self.inner.target_descriptors.forget_color(image.address);
+                written = true;
+            }
+        }
+        written
+    }
+
     fn process_dl_memory_observed(
         &mut self,
-        mem: impl Rdram,
+        mut mem: impl Rdram,
         entry: u64,
         ucode: Microcode,
         diags: &mut dyn DiagSink,
@@ -657,6 +705,14 @@ impl Renderer {
             self.inner.discard_depth();
         }
         let is_image = mem.is_rdram_image();
+        // Images are written back (see `render::write_back`) only for a full task, in memory
+        // that holds them, and not while capturing, which would record the second walk.
+        #[cfg(feature = "capture")]
+        let write_back = submission != Submission::RasterizePrefix
+            && mem.images_are_memory()
+            && mem.capture_layout().is_none();
+        #[cfg(not(feature = "capture"))]
+        let write_back = submission != Submission::RasterizePrefix && mem.images_are_memory();
         let rdp = if submission == Submission::RasterizePrefix {
             Default::default()
         } else {
@@ -667,9 +723,10 @@ impl Renderer {
         } else {
             self.interpreter_framebuffers()
         };
+        let observed = observer.is_some();
         let interpretation = self.inner.profiling.span("interpretation");
         let mut result = crate::hle::interp::interpret_profiled(
-            mem,
+            &mut mem,
             entry,
             ucode.into(),
             self.data_format,
@@ -678,6 +735,23 @@ impl Renderer {
             observer,
             self.inner.profiling.clone(),
         );
+        // A list that loads an image an earlier task drew gets it written back to memory and
+        // is walked again, now loading from memory (see `render::write_back`).
+        if write_back && !observed && self.write_back_loaded_images(&mem, &result) {
+            for segment in 0..16 {
+                mem.set_segment(segment, 0);
+            }
+            result = crate::hle::interp::interpret_profiled(
+                &mut mem,
+                entry,
+                ucode.into(),
+                self.data_format,
+                self.rdp.clone(),
+                self.interpreter_framebuffers(),
+                None,
+                self.inner.profiling.clone(),
+            );
+        }
         drop(interpretation);
         self.inner.profiling.count("tasks", 1);
         self.inner

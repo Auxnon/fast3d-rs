@@ -109,6 +109,85 @@ pub trait Rdram {
     fn is_rdram_image(&self) -> bool {
         false
     }
+
+    /// Whether color-image addresses are memory this backend holds, so the renderer may write a
+    /// drawn image back to it (see [`Rdram::write_bytes`]). Defaults to
+    /// [`Rdram::is_rdram_image`]: a host backend's color image may be no more than an identity
+    /// for a GPU target.
+    fn images_are_memory(&self) -> bool {
+        self.is_rdram_image()
+    }
+
+    /// Writes `bytes` in guest byte order at the physical `address`, for a drawn image the
+    /// renderer writes back to memory because a later task loads it into TMEM (see
+    /// `Renderer::process_dl`). The default refuses, with `Unavailable`.
+    fn write_bytes(&self, address: u64, bytes: &[u8]) -> Result<(), MemoryError> {
+        Err(memory_error(
+            address,
+            bytes.len() as u64,
+            MemoryErrorKind::Unavailable,
+        ))
+    }
+}
+
+/// Lends a backend to a walk while its owner keeps it, as `Renderer::process_dl` does to walk
+/// a list again after writing an image back.
+impl<R: Rdram + ?Sized> Rdram for &mut R {
+    #[cfg(feature = "capture")]
+    fn capture_layout(&self) -> Option<crate::capture::SourceLayout> {
+        (**self).capture_layout()
+    }
+    fn set_segment(&mut self, segment: u32, value: u64) {
+        (**self).set_segment(segment, value);
+    }
+    fn resolve(&self, address: u64) -> Result<u64, MemoryError> {
+        (**self).resolve(address)
+    }
+    fn resolve_masked(&self, address: u64) -> Result<u64, MemoryError> {
+        (**self).resolve_masked(address)
+    }
+    fn read_command(&self, address: u64) -> Result<Command, MemoryError> {
+        (**self).read_command(address)
+    }
+    fn command_stride(&self) -> u64 {
+        (**self).command_stride()
+    }
+    fn in_bounds(&self, address: u64, length: u64) -> bool {
+        (**self).in_bounds(address, length)
+    }
+    fn read_u8(&self, address: u64) -> Result<u8, MemoryError> {
+        (**self).read_u8(address)
+    }
+    fn read_i8(&self, address: u64) -> Result<i8, MemoryError> {
+        (**self).read_i8(address)
+    }
+    fn read_i16(&self, address: u64) -> Result<i16, MemoryError> {
+        (**self).read_i16(address)
+    }
+    fn read_u16(&self, address: u64) -> Result<u16, MemoryError> {
+        (**self).read_u16(address)
+    }
+    fn read_bytes(&self, address: u64, length: usize) -> Result<Cow<'_, [u8]>, MemoryError> {
+        (**self).read_bytes(address, length)
+    }
+    fn read_matrix(&self, address: u64, format: GbiDataFormat) -> Result<Matrix, MemoryError> {
+        (**self).read_matrix(address, format)
+    }
+    fn vertex_stride(&self, format: GbiDataFormat) -> Result<u64, MemoryError> {
+        (**self).vertex_stride(format)
+    }
+    fn read_vertex(&self, address: u64, format: GbiDataFormat) -> Result<RawVertex, MemoryError> {
+        (**self).read_vertex(address, format)
+    }
+    fn is_rdram_image(&self) -> bool {
+        (**self).is_rdram_image()
+    }
+    fn images_are_memory(&self) -> bool {
+        (**self).images_are_memory()
+    }
+    fn write_bytes(&self, address: u64, bytes: &[u8]) -> Result<(), MemoryError> {
+        (**self).write_bytes(address, bytes)
+    }
 }
 
 fn read_fixed_vertex(

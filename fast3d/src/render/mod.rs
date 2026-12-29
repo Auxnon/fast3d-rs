@@ -10,6 +10,7 @@ mod texture_bindings;
 pub(crate) mod texture_decode;
 mod texture_residency;
 pub(crate) mod texture_resources;
+pub(crate) mod write_back;
 use framebuffers::{DepthImage, DepthPipeline, Framebuffer, ImageLayout};
 
 /// The depth format the Z-buffer uses. `Depth32Float` is WebGL2-core (`DEPTH_COMPONENT32F`) and
