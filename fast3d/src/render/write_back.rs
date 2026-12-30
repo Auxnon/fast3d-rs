@@ -52,61 +52,62 @@ pub(crate) fn to_guest(
     Some(out)
 }
 
+/// Whether a write-back may wait for the GPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Wait {
+    /// Only by blocking, which the web can't: there, images aren't written back.
+    Blocking,
+    /// In a future that the caller awaits.
+    Async,
+}
+
 impl SceneRenderer {
     /// The color image drawn at `image.address`, read back from the GPU (waiting for it) and
-    /// converted by [`to_guest`]. `None` if there's no such image or it can't be converted, and
-    /// always on the web, where the GPU can't be waited on.
-    pub(crate) fn read_back_color(
+    /// converted by [`to_guest`]. `None` if there's no such image or it can't be converted, or
+    /// if this can't wait.
+    pub(crate) async fn read_back_color(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         image: ImageDescriptor,
+        wait: Wait,
     ) -> Option<Vec<u8>> {
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (device, queue, image);
-            None
+        if cfg!(target_arch = "wasm32") && wait == Wait::Blocking {
+            return None;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let framebuffer = self
-                .framebuffers
-                .get(&super::workload::TargetId::Guest(image.address))?;
-            let texture = &framebuffer.color;
-            let (width, height) = (texture.width(), texture.height());
-            let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("write-back"),
-                size: u64::from(stride) * u64::from(height),
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("write-back"),
-            });
-            encoder.copy_texture_to_buffer(
-                texture.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(stride),
-                        rows_per_image: Some(height),
-                    },
+        let framebuffer = self
+            .framebuffers
+            .get(&super::workload::TargetId::Guest(image.address))?;
+        let texture = &framebuffer.color;
+        let (width, height) = (texture.width(), texture.height());
+        let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("write-back"),
+            size: u64::from(stride) * u64::from(height),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("write-back"),
+        });
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(height),
                 },
-                texture.size(),
-            );
-            queue.submit(Some(encoder.finish()));
-            let slice = buffer.slice(..);
-            let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |result| {
-                let _ = tx.send(result);
-            });
-            device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
-            rx.recv().ok()?.ok()?;
-            let pixels = slice.get_mapped_range();
-            to_guest(&pixels, width, height, stride as usize, image)
+            },
+            texture.size(),
+        );
+        queue.submit(Some(encoder.finish()));
+        if !super::wait::map_to_read(device, &buffer).await {
+            return None;
         }
+        let pixels = buffer.slice(..).get_mapped_range();
+        to_guest(&pixels, width, height, stride as usize, image)
     }
 }
 

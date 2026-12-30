@@ -165,9 +165,11 @@ impl DepthPipeline {
         pass.draw(0..3, 0..1);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn fill(
         &self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         target: &DepthImage,
         word: u32,
@@ -186,6 +188,7 @@ impl DepthPipeline {
         }
         let buffer = super::buffer_init(
             device,
+            queue,
             profiling,
             "uniforms",
             &wgpu::util::BufferInitDescriptor {

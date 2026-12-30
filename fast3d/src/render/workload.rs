@@ -275,10 +275,16 @@ impl SceneRenderer {
             .collect();
     }
 
-    fn upload_draws(&self, device: &wgpu::Device, target: &TargetInputs) -> DrawUpload {
+    fn upload_draws(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &TargetInputs,
+    ) -> DrawUpload {
         let _span = self.profiling.span("resources");
         let buffer = super::buffer_init(
             device,
+            queue,
             &self.profiling,
             "uniforms",
             &wgpu::util::BufferInitDescriptor {
@@ -302,6 +308,7 @@ impl SceneRenderer {
         let rectangles = (!target.rectangles.is_empty()).then(|| {
             super::buffer_init(
                 device,
+                queue,
                 &self.profiling,
                 "rectangles",
                 &wgpu::util::BufferInitDescriptor {
@@ -371,6 +378,7 @@ impl SceneRenderer {
         self.texture_resources.encode(&mut encoder, &self.profiling);
         let buffers = self.rsp.process_scene(
             device,
+            queue,
             &mut encoder,
             inputs.rsp.as_ref(),
             &inputs.targets,
@@ -450,6 +458,7 @@ impl SceneRenderer {
                     if let DrawInputs::DepthFill { word } = operation.draw {
                         self.depth_pipeline.fill(
                             device,
+                            queue,
                             &mut encoder,
                             depth,
                             word,
@@ -522,7 +531,7 @@ impl SceneRenderer {
                 );
                 continue;
             }
-            let upload = self.upload_draws(device, target);
+            let upload = self.upload_draws(device, queue, target);
             let material_bgs: Vec<_> = self
                 .material_bindings
                 .iter()

@@ -10,6 +10,7 @@ mod texture_bindings;
 pub(crate) mod texture_decode;
 mod texture_residency;
 pub(crate) mod texture_resources;
+pub(crate) mod wait;
 pub(crate) mod write_back;
 use framebuffers::{DepthImage, DepthPipeline, Framebuffer, ImageLayout};
 
@@ -105,7 +106,46 @@ pub(crate) fn material_sampling(mat: &crate::hle::Material) -> TileSamplingArray
     tiles
 }
 
+/// Makes a buffer with these contents, for one frame.
+///
+/// Browsers may give each buffer that is mapped at creation memory of its own from the graphics
+/// driver: in Chrome, the 85 of a typical frame took 50 ms. So on the web the queue writes them,
+/// before what is submitted next.
 pub(crate) fn buffer_init(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    profiling: &crate::profiling::Recorder,
+    class: &'static str,
+    descriptor: &wgpu::util::BufferInitDescriptor<'_>,
+) -> wgpu::Buffer {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = queue;
+        kept_buffer_init(device, profiling, class, descriptor)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _span = profiling.span("resources");
+        let mut contents = std::borrow::Cow::from(descriptor.contents);
+        // As `create_buffer_init` has it.
+        let size = contents.len().max(1).next_multiple_of(4);
+        if contents.len() != size {
+            contents.to_mut().resize(size, 0);
+        }
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: descriptor.label,
+            size: size as u64,
+            usage: descriptor.usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&buffer, 0, &contents);
+        profiling.buffer(class, buffer.size(), descriptor.contents.len() as u64);
+        buffer
+    }
+}
+
+/// As [`buffer_init`], for one that is kept for longer.
+fn kept_buffer_init(
     device: &wgpu::Device,
     profiling: &crate::profiling::Recorder,
     class: &'static str,
@@ -118,25 +158,28 @@ pub(crate) fn buffer_init(
     buffer
 }
 
+/// For longer than a frame, as opposed to [`sampling_buffer_profiled`].
 pub(crate) fn sampling_buffer(device: &wgpu::Device, tiles: &TileSamplingArray) -> wgpu::Buffer {
-    sampling_buffer_profiled(device, tiles, &Default::default())
+    use wgpu::util::DeviceExt;
+    device.create_buffer_init(&sampling_contents(tiles))
+}
+
+fn sampling_contents(tiles: &TileSamplingArray) -> wgpu::util::BufferInitDescriptor<'_> {
+    wgpu::util::BufferInitDescriptor {
+        label: Some("tile-sampling"),
+        contents: bytemuck::cast_slice(tiles),
+        usage: wgpu::BufferUsages::UNIFORM,
+    }
 }
 
 fn sampling_buffer_profiled(
     device: &wgpu::Device,
+    queue: &wgpu::Queue,
     tiles: &TileSamplingArray,
     profiling: &crate::profiling::Recorder,
 ) -> wgpu::Buffer {
-    buffer_init(
-        device,
-        profiling,
-        "uniforms",
-        &wgpu::util::BufferInitDescriptor {
-            label: Some("tile-sampling"),
-            contents: bytemuck::cast_slice(tiles),
-            usage: wgpu::BufferUsages::UNIFORM,
-        },
-    )
+    let contents = sampling_contents(tiles);
+    buffer_init(device, queue, profiling, "uniforms", &contents)
 }
 
 pub(crate) fn sampling_entry(buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
@@ -526,10 +569,11 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn buffer_init_counts_bytes() {
-        let (device, _, _) = headless_device();
+        let (device, queue, _) = headless_device();
         let recorder = crate::profiling::Recorder::new(crate::profiling::Mode::Counters);
         let buffer = buffer_init(
             &device,
+            &queue,
             &recorder,
             "source",
             &wgpu::util::BufferInitDescriptor {
@@ -1796,6 +1840,7 @@ impl RspProcessPipeline {
     fn process_scene(
         &self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         inputs: Option<&inputs::RspInputs<'_>>,
         targets: &[inputs::TargetInputs],
@@ -1808,6 +1853,7 @@ impl RspProcessPipeline {
         let sb = |class, data: &[u8]| {
             buffer_init(
                 device,
+                queue,
                 profiling,
                 class,
                 &wgpu::util::BufferInitDescriptor {
@@ -1842,6 +1888,7 @@ impl RspProcessPipeline {
                 profiling.buffer("compute_outputs", dst.size(), 0);
                 let params = buffer_init(
                     device,
+                    queue,
                     profiling,
                     "uniforms",
                     &wgpu::util::BufferInitDescriptor {
@@ -1908,6 +1955,7 @@ impl RspProcessPipeline {
         }
         let indices = buffer_init(
             device,
+            queue,
             profiling,
             "indices",
             &wgpu::util::BufferInitDescriptor {
@@ -2363,7 +2411,7 @@ impl SceneRenderer {
         height: u32,
         attachment_height: u32,
     ) -> wgpu::BindGroup {
-        let buffer = buffer_init(
+        let buffer = kept_buffer_init(
             device,
             &self.profiling,
             "presentation",
@@ -2890,6 +2938,7 @@ pub(crate) fn gpu_accounting_probe(
     });
     let buffer = buffer_init(
         device,
+        queue,
         &recorder,
         "source",
         &wgpu::util::BufferInitDescriptor {

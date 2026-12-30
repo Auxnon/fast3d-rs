@@ -189,7 +189,8 @@ impl BindingBuilder<'_> {
                 return old;
             }
         }
-        let sampling = super::sampling_buffer_profiled(self.device, &mat.sampling, self.profiling);
+        let sampling =
+            super::sampling_buffer_profiled(self.device, self.queue, &mat.sampling, self.profiling);
         let samp1 = mat.tex1.as_ref().map_or(&self.samplers[2][2], |input| {
             &self.samplers[(input.sampling.modes[0] as usize).min(2)]
                 [(input.sampling.modes[1] as usize).min(2)]

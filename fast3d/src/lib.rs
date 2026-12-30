@@ -15,7 +15,7 @@ pub mod microcode;
 pub(crate) mod render;
 pub(crate) mod scene;
 
-use crate::render::{workload::TargetId, SceneRenderer};
+use crate::render::{wait::ready, workload::TargetId, write_back::Wait, SceneRenderer};
 use crate::scene::Scene;
 
 // ── New vNext public API (spec §3.6): structured diagnostics ──
@@ -27,7 +27,7 @@ pub use diag::{
 pub use microcode::{detect_microcode, detect_microcode_from_data, Microcode};
 /// Features to request, where the adapter has them, on a device passed to
 /// [`Renderer::with_device`].
-pub use render::OPTIONAL_FEATURES;
+pub use render::{wait::map_to_read, OPTIONAL_FEATURES};
 // ── Vertex/matrix data layout (`Fixed` N64 / `Float` GBI_FLOATS), orthogonal to the microcode ──
 pub use crate::hle::mem::GbiDataFormat as DataFormat;
 // ── New vNext public API (spec §3.5): render hooks ──
@@ -635,7 +635,40 @@ impl Renderer {
         observer: Option<&mut dyn inspect::WalkObserver>,
         submission: Submission,
     ) -> DlSummary {
-        self.process_dl_memory_observed(hw.rdram(), entry, ucode, diags, observer, submission)
+        ready(self.process_dl_memory_observed(
+            hw.rdram(),
+            entry,
+            ucode,
+            diags,
+            observer,
+            submission,
+            Wait::Blocking,
+        ))
+    }
+
+    /// As [`Self::process_dl`], but it can wait for the GPU without blocking the thread, as the
+    /// web asks for: there, only this writes drawn images back to memory for the texture loads
+    /// that read them. Natively the future is ready the first time it is polled.
+    ///
+    /// `hw`'s memory is read until the future is done, so it must not change before that.
+    /// Dropping the future earlier leaves the task partly drawn.
+    pub async fn process_dl_async(
+        &mut self,
+        hw: &impl Hardware,
+        entry: u64,
+        ucode: Microcode,
+        diags: &mut dyn DiagSink,
+    ) -> DlSummary {
+        self.process_dl_memory_observed(
+            hw.rdram(),
+            entry,
+            ucode,
+            diags,
+            None,
+            Submission::DiscardOnStop,
+            Wait::Async,
+        )
+        .await
     }
 
     pub(crate) fn process_dl_memory(
@@ -645,7 +678,15 @@ impl Renderer {
         ucode: Microcode,
         diags: &mut dyn DiagSink,
     ) -> DlSummary {
-        self.process_dl_memory_observed(mem, entry, ucode, diags, None, Submission::DiscardOnStop)
+        ready(self.process_dl_memory_observed(
+            mem,
+            entry,
+            ucode,
+            diags,
+            None,
+            Submission::DiscardOnStop,
+            Wait::Blocking,
+        ))
     }
 
     fn interpreter_framebuffers(&self) -> crate::hle::interp::FramebufferState {
@@ -659,11 +700,12 @@ impl Renderer {
     /// Writes the image `result`'s walk first needed in memory for a TMEM load there, after
     /// drawing the pairs of its scene up to the one that drew it (`drawn` of them already are).
     /// Returns whether that worked, so that a walk with the image in `written` gets further.
-    fn write_back_wanted_image(
+    async fn write_back_wanted_image(
         &mut self,
         mem: &(impl Rdram + ?Sized),
         result: &crate::hle::interp::InterpResult,
         drawn: &mut Drawn,
+        wait: Wait,
     ) -> Option<crate::hle::interp::DrawnImage> {
         let (wanted, image) = result.framebuffers.wanted?;
         let end = wanted.pair.map_or(0, |pair| pair + 1);
@@ -686,7 +728,8 @@ impl Renderer {
         }
         let bytes = self
             .inner
-            .read_back_color(&self.device, &self.queue, image)?;
+            .read_back_color(&self.device, &self.queue, image, wait)
+            .await?;
         mem.write_bytes(image.address, &bytes).ok()?;
         log::debug!(
             "wrote back the {}x{} image at {:#x} for a texture load",
@@ -697,7 +740,8 @@ impl Renderer {
         Some(wanted)
     }
 
-    fn process_dl_memory_observed(
+    #[allow(clippy::too_many_arguments)]
+    async fn process_dl_memory_observed(
         &mut self,
         mut mem: impl Rdram,
         entry: u64,
@@ -705,6 +749,7 @@ impl Renderer {
         diags: &mut dyn DiagSink,
         observer: Option<&mut dyn inspect::WalkObserver>,
         submission: Submission,
+        wait: Wait,
     ) -> DlSummary {
         let _process = self.inner.profiling.span("process_dl");
         self.mark_mutation();
@@ -749,7 +794,10 @@ impl Renderer {
         let mut written = Vec::new();
         let mut drawn = Drawn::default();
         while write_back && !observed && written.len() < MAX_WRITE_BACKS {
-            let Some(image) = self.write_back_wanted_image(&mem, &result, &mut drawn) else {
+            let Some(image) = self
+                .write_back_wanted_image(&mem, &result, &mut drawn, wait)
+                .await
+            else {
                 break;
             };
             written.push(image);
@@ -887,10 +935,29 @@ impl Renderer {
     /// For a caller that leaves out the loads that would have done it: memory the game has
     /// reused by the time of a later load would be written over.
     pub fn write_back_image(&mut self, hw: &impl Hardware, address: u64) -> bool {
+        ready(self.write_back_image_waiting(hw, address, Wait::Blocking))
+    }
+
+    /// As [`Self::write_back_image`], waiting as [`Self::process_dl_async`] does.
+    pub async fn write_back_image_async(&mut self, hw: &impl Hardware, address: u64) -> bool {
+        self.write_back_image_waiting(hw, address, Wait::Async)
+            .await
+    }
+
+    async fn write_back_image_waiting(
+        &mut self,
+        hw: &impl Hardware,
+        address: u64,
+        wait: Wait,
+    ) -> bool {
         let Some(image) = self.inner.target_descriptors.get(address, false) else {
             return false;
         };
-        let Some(bytes) = self.inner.read_back_color(&self.device, &self.queue, image) else {
+        let bytes = self
+            .inner
+            .read_back_color(&self.device, &self.queue, image, wait)
+            .await;
+        let Some(bytes) = bytes else {
             return false;
         };
         let written = hw.rdram().write_bytes(address, &bytes).is_ok();
