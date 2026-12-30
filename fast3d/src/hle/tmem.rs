@@ -47,6 +47,8 @@ pub struct Tmem {
     sources: Box<[ByteSource; TMEM_BYTES]>,
     blocks: Vec<BlockLoad>,
     rejected: Box<[Option<crate::Diagnostic>; TMEM_BYTES]>,
+    /// How many of `rejected` are set, which is hardly ever any.
+    rejected_bytes: usize,
     rejecting: Option<crate::Diagnostic>,
     pub(super) profiling: crate::profiling::Recorder,
 }
@@ -87,8 +89,88 @@ impl Default for Tmem {
             sources: Box::new([ByteSource::default(); TMEM_BYTES]),
             blocks: Vec::new(),
             rejected: Box::new([None; TMEM_BYTES]),
+            rejected_bytes: 0,
             rejecting: None,
             profiling: Default::default(),
+        }
+    }
+}
+
+/// Writes to TMEM, keeping track of where its bytes come from.
+struct Writer<'a> {
+    bytes: &'a mut [u8; TMEM_BYTES],
+    sources: &'a mut [ByteSource; TMEM_BYTES],
+    blocks: &'a mut [BlockLoad],
+    /// [`Tmem::rejected`] and its count, if any are set or will be.
+    rejected: Option<(
+        &'a mut [Option<crate::Diagnostic>; TMEM_BYTES],
+        &'a mut usize,
+    )>,
+    rejecting: Option<crate::Diagnostic>,
+}
+
+impl Writer<'_> {
+    fn byte(&mut self, addr: usize, value: u8, source: ByteSource) {
+        if let Some(previous) = self.sources[addr].block() {
+            self.blocks[previous].live_bytes -= 1;
+        }
+        if let Some(block) = source.block() {
+            self.blocks[block].live_bytes += 1;
+        }
+        self.reject(addr);
+        self.sources[addr] = source;
+        self.bytes[addr] = value;
+    }
+
+    /// [`Self::byte`] for the eight from `addr`, which is a multiple of 8. `sources` are all of
+    /// the same load.
+    fn word(&mut self, addr: usize, values: [u8; 8], sources: [ByteSource; 8]) {
+        let old: &mut [ByteSource; 8] = (&mut self.sources[addr..addr + 8]).try_into().unwrap();
+        if old.iter().all(|source| source.load == old[0].load) {
+            if let Some(previous) = old[0].block() {
+                self.blocks[previous].live_bytes -= 8;
+            }
+        } else {
+            for previous in old.iter().filter_map(|source| source.block()) {
+                self.blocks[previous].live_bytes -= 1;
+            }
+        }
+        if let Some(block) = sources[0].block() {
+            self.blocks[block].live_bytes += 8;
+        }
+        *old = sources;
+        self.bytes[addr..addr + 8].copy_from_slice(&values);
+        for addr in addr..addr + 8 {
+            self.reject(addr);
+        }
+    }
+
+    /// The word of `src` at `offset`, with zeros past its end, to `addr`. An odd line's halves are
+    /// swapped (see [`Tmem::swap_odd_line`]).
+    fn load_word(
+        &mut self,
+        addr: usize,
+        odd: bool,
+        src: &[u8],
+        offset: usize,
+        mut sources: [ByteSource; 8],
+    ) {
+        let mut values = [0; 8];
+        let rest = src.get(offset..).unwrap_or_default();
+        let length = rest.len().min(8);
+        values[..length].copy_from_slice(&rest[..length]);
+        if odd {
+            values.rotate_left(4);
+            sources.rotate_left(4);
+        }
+        self.word(addr, values, sources);
+    }
+
+    fn reject(&mut self, addr: usize) {
+        if let Some((rejected, count)) = &mut self.rejected {
+            **count -= usize::from(rejected[addr].is_some());
+            **count += usize::from(self.rejecting.is_some());
+            rejected[addr] = self.rejecting;
         }
     }
 }
@@ -137,30 +219,20 @@ impl Tmem {
         tmem
     }
 
-    fn writer(&mut self) -> impl FnMut(usize, u8, ByteSource) + '_ {
+    fn writer(&mut self) -> Writer<'_> {
         if Arc::strong_count(&self.bytes) > 1 {
             self.profiling.count("tmem.bank_cow_allocations", 1);
             self.profiling
                 .count("tmem.bank_cow_bytes", TMEM_BYTES as u64);
         }
-        let bytes = Arc::make_mut(&mut self.bytes);
-        let Self {
-            sources,
-            blocks,
-            rejected,
-            rejecting,
-            ..
-        } = self;
-        move |addr, value, source| {
-            if let Some(previous) = sources[addr].block() {
-                blocks[previous].live_bytes -= 1;
-            }
-            if let Some(block) = source.block() {
-                blocks[block].live_bytes += 1;
-            }
-            rejected[addr] = *rejecting;
-            sources[addr] = source;
-            bytes[addr] = value;
+        Writer {
+            bytes: Arc::make_mut(&mut self.bytes),
+            sources: &mut self.sources,
+            blocks: &mut self.blocks,
+            // Otherwise they are all `None`, and stay so.
+            rejected: (self.rejecting.is_some() || self.rejected_bytes > 0)
+                .then_some((&mut self.rejected, &mut self.rejected_bytes)),
+            rejecting: self.rejecting,
         }
     }
 
@@ -175,6 +247,9 @@ impl Tmem {
     }
 
     pub(crate) fn rejection(&self, tile: &TileDescriptor) -> Option<crate::Diagnostic> {
+        if self.rejected_bytes == 0 {
+            return None;
+        }
         if let Some(diag) = self.reachable_byte(tile, |addr| self.rejected[addr]) {
             return Some(diag);
         }
@@ -402,14 +477,14 @@ impl Tmem {
             self.blocks.len() - 1
         };
         let load = (slot + 1) as u16;
-        let mut store_byte = self.writer();
+        let mut writer = self.writer();
 
         for _ in 0..word_count {
             if rgba32 {
                 // loadWord<true, false>: split R,G → low bank, B,A → high bank (dst | 0x800).
                 for i in 0..4 {
                     let dst = Self::swap_odd_line(tmem_addr + i, odd) & mask;
-                    store_byte(
+                    writer.byte(
                         dst,
                         src.get(tex + LOW_SRC[i]).copied().unwrap_or(0),
                         ByteSource {
@@ -417,7 +492,7 @@ impl Tmem {
                             offset: (tex + LOW_SRC[i]) as u16,
                         },
                     );
-                    store_byte(
+                    writer.byte(
                         dst | PALETTE_BASE,
                         src.get(tex + HIGH_SRC[i]).copied().unwrap_or(0),
                         ByteSource {
@@ -428,17 +503,11 @@ impl Tmem {
                 }
             } else {
                 // loadWord<false, false>: copy the whole 8-byte word, applying the odd-line swap.
-                for i in 0..8 {
-                    let dst = Self::swap_odd_line(tmem_addr + i, odd) & mask;
-                    store_byte(
-                        dst,
-                        src.get(tex + i).copied().unwrap_or(0),
-                        ByteSource {
-                            load,
-                            offset: (tex + i) as u16,
-                        },
-                    );
-                }
+                let sources = std::array::from_fn(|i| ByteSource {
+                    load,
+                    offset: (tex + i) as u16,
+                });
+                writer.load_word(tmem_addr, odd, src, tex, sources);
             }
 
             // loadWordStep, BLOCK branch: advance the DXT accumulator, crossing rows.
@@ -485,7 +554,7 @@ impl Tmem {
 
         let tmem_start = (dst_tmem_word << 3) & mask;
         let tmem_stride = line_words << 3;
-        let mut store_byte = self.writer();
+        let mut writer = self.writer();
 
         for r in 0..row_count {
             let odd = (r & 1) == 1;
@@ -497,12 +566,12 @@ impl Tmem {
                     // loadWord<true, false>: split R,G → low bank, B,A → high bank (dst | 0x800).
                     for i in 0..4 {
                         let dst = Self::swap_odd_line(tmem_addr + i, odd) & mask;
-                        store_byte(
+                        writer.byte(
                             dst,
                             src.get(tex + LOW_SRC[i]).copied().unwrap_or(0),
                             ByteSource::BANK,
                         );
-                        store_byte(
+                        writer.byte(
                             dst | PALETTE_BASE,
                             src.get(tex + HIGH_SRC[i]).copied().unwrap_or(0),
                             ByteSource::BANK,
@@ -510,14 +579,7 @@ impl Tmem {
                     }
                 } else {
                     // loadWord<false, false>: copy the whole 8-byte word, applying the odd-line swap.
-                    for i in 0..8 {
-                        let dst = Self::swap_odd_line(tmem_addr + i, odd) & mask;
-                        store_byte(
-                            dst,
-                            src.get(tex + i).copied().unwrap_or(0),
-                            ByteSource::BANK,
-                        );
-                    }
+                    writer.load_word(tmem_addr, odd, src, tex, [ByteSource::BANK; 8]);
                 }
                 tmem_addr = (tmem_addr + advance) & mask;
             }
@@ -528,13 +590,14 @@ impl Tmem {
     /// `dst_word` is a 64-bit TMEM word address; writes wrap at 4 KiB.
     pub fn write_tlut(&mut self, entries_be: &[u8], count: usize, dst_word: usize) {
         let base = (dst_word << 3) & MASK8;
-        let mut store_byte = self.writer();
+        let mut writer = self.writer();
         for i in 0..count {
-            let entry = &entries_be[i * 2..i * 2 + 2];
+            let [high, low] = entries_be[i * 2..i * 2 + 2] else {
+                unreachable!()
+            };
             let addr = (base + i * 8) & MASK8;
-            for byte in 0..8 {
-                store_byte(addr + byte, entry[byte & 1], ByteSource::BANK);
-            }
+            let values = [high, low, high, low, high, low, high, low];
+            writer.word(addr, values, [ByteSource::BANK; 8]);
         }
     }
 
@@ -1007,6 +1070,94 @@ mod tests {
             got, expected,
             "RGBA16 width%4==0 must be byte-identical to flat decode"
         );
+    }
+
+    /// Writing words at a time comes to the same as each of their bytes by itself.
+    #[test]
+    fn words_are_written_as_their_bytes_would_be() {
+        let mut state = 1u32;
+        let mut random = move |limit: usize| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as usize % limit
+        };
+        let src: Vec<u8> = (0..6000).map(|_| random(256) as u8).collect();
+        let diagnostic = crate::Diagnostic {
+            at: 1,
+            kind: DiagKind::NonCanonicalBlend,
+        };
+        let mut tmem = Tmem::default();
+        for step in 0..400 {
+            let before = tmem.clone();
+            tmem.rejecting = (random(4) == 0).then_some(diagnostic);
+            // More than there is of the source, at times.
+            let from = random(src.len());
+            let (at, words) = (random(512), random(300) + 1);
+            let dxt = random(1200) as u32;
+            let line = random(9);
+            let block = random(2) == 0;
+            if block {
+                tmem.write_block(&src[from..], at, line, dxt, words, 2);
+            } else {
+                tmem.write_tile(&src[from..], at, line, 3, words / 3 + 1, 100, 2);
+            }
+
+            let mut bytewise = before;
+            bytewise.rejecting = tmem.rejecting;
+            let load = tmem.blocks.iter().zip(&bytewise.blocks);
+            let slot = load.clone().position(|(_, old)| old.live_bytes == 0);
+            let slot = slot.unwrap_or(bytewise.blocks.len());
+            if block {
+                let new = BlockLoad {
+                    live_bytes: 0,
+                    ..tmem.blocks[slot].clone()
+                };
+                match bytewise.blocks.get_mut(slot) {
+                    Some(block) => *block = new,
+                    None => bytewise.blocks.push(new),
+                }
+            }
+            let mut writer = bytewise.writer();
+            // The rejections are to be right whether or not they are tracked for this write.
+            let mut store = |to: usize, odd: bool, tex: usize| {
+                for i in 0..8 {
+                    let source = if block {
+                        ByteSource {
+                            load: slot as u16 + 1,
+                            offset: (tex + i) as u16,
+                        }
+                    } else {
+                        ByteSource::BANK
+                    };
+                    let value = src[from..].get(tex + i).copied().unwrap_or(0);
+                    writer.byte(Tmem::swap_odd_line(to + i, odd) & MASK8, value, source);
+                }
+            };
+            if block {
+                let (mut to, mut counter, mut odd) = (at * 8, 0, false);
+                for word in 0..words {
+                    store(to, odd, word * 8);
+                    counter += dxt;
+                    while counter >= DXT_SWAP {
+                        to += line * 8;
+                        counter -= DXT_SWAP;
+                        odd = !odd;
+                    }
+                    to += 8;
+                }
+            } else {
+                for row in 0..3 {
+                    for word in 0..words / 3 + 1 {
+                        store((at + row * line + word) * 8, row == 1, row * 100 + word * 8);
+                    }
+                }
+            }
+            assert!(tmem == bytewise, "step {step}");
+            let rejected = tmem.rejected.iter().flatten().count();
+            assert_eq!(tmem.rejected_bytes, rejected, "step {step}");
+            let live: usize = tmem.blocks.iter().map(|b| usize::from(b.live_bytes)).sum();
+            let from_blocks = tmem.sources.iter().filter(|s| s.block().is_some()).count();
+            assert_eq!(live, from_blocks, "step {step}");
+        }
     }
 
     #[test]
