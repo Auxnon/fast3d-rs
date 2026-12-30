@@ -269,13 +269,41 @@ pub(crate) fn set_tile_size<M: Rdram>(c: &Cmd, cx: &mut Ctx<M>) {
     cx.rsp.material_dirty = true;
 }
 
+/// Checks a load for drawn images, whose pixels may only be on the GPU. Returns the diagnostic
+/// if it can't read them from memory, and notes the image it needs (see
+/// `Renderer::write_back_wanted_image`).
 fn framebuffer_load<M: Rdram>(cx: &mut Ctx<M>, address: u64, length: usize) -> Option<Diagnostic> {
-    let kind = match cx.rec.framebuffers.targets.overlap(address, length as u64) {
-        Ok(None) => return None,
-        Ok(Some(_)) => DiagKind::UnsupportedFramebufferAccess {
-            address,
-            reason: crate::diag::FramebufferAccess::TextureLoad,
-        },
+    let kind = match cx
+        .rec
+        .framebuffers
+        .targets
+        .overlapping(address, length as u64)
+    {
+        Ok(images) => {
+            let pairs = &cx.scene.framebuffer_pairs;
+            let missing = images
+                .map(|image| {
+                    let drew = |pair: &crate::scene::FramebufferPair| {
+                        pair.color_image.addr == image.address && !pair.is_depth_clear
+                    };
+                    let drawn = crate::hle::interp::DrawnImage {
+                        address: image.address,
+                        pair: pairs.iter().rposition(drew),
+                    };
+                    (drawn, image)
+                })
+                .find(|(drawn, image)| image.depth || !cx.rec.framebuffers.written.contains(drawn));
+            let (drawn, image) = missing?;
+            // An image still being drawn has no finished pixels to write.
+            let open = drawn.pair == Some(cx.rec.cur_pair) && !cx.rdp.color_changed;
+            if !image.depth && !open && cx.rec.framebuffers.wanted.is_none() {
+                cx.rec.framebuffers.wanted = Some((drawn, image));
+            }
+            DiagKind::UnsupportedFramebufferAccess {
+                address,
+                reason: crate::diag::FramebufferAccess::TextureLoad,
+            }
+        }
         Err(kind) => kind,
     };
     let diagnostic = Diagnostic { at: cx.pc, kind };

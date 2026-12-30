@@ -16,5 +16,5 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         rgb = mix(rgb, combiner.fog_color.rgb, in.color.a);
     }
     alpha_discard(r, in.clip_position.xy);
-    return vec4<f32>(rgb, r.alpha);
+    return vec4<f32>(rgb, stored_alpha(r.alpha));
 }

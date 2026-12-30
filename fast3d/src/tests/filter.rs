@@ -47,6 +47,10 @@ fn scene(rdp: &Rdp, uv: [f32; 2], base: u8, levels: u8) -> Scene {
     assert!(diags.is_empty(), "{diags:?}");
     scene.raw_st.fill(uv);
     scene.texcoord_table.fill([1.0; 2]);
+    // Such a mode stores the alpha drawn; others store coverage.
+    for mode in &mut scene.render_modes {
+        mode.cvg_x_alpha = true;
+    }
     scene
 }
 

@@ -667,6 +667,18 @@ fn request_profiled(
     tlut: u8,
     profiling: &crate::profiling::Recorder,
 ) -> Result<MipLevel, crate::DiagKind> {
+    // 4- and 8-bit RGBA aren't real formats. Hardware reads them as intensity, repeating the
+    // bits across all channels. A tile that was never set up is one, without a size.
+    let tile = &crate::hle::rdp::TileDescriptor {
+        fmt: if tile.fmt == 0 && tile.siz < 2 {
+            4
+        } else {
+            tile.fmt
+        },
+        width: tile.width.max(1),
+        height: tile.height.max(1),
+        ..*tile
+    };
     let binding = super::texture_request::prepare(rdp, tile, tlut, profiling)?;
     Ok(MipLevel {
         sampling: binding.sampling,

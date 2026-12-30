@@ -1133,10 +1133,8 @@ pub(crate) fn snapshot_run(
         && rec
             .framebuffers
             .targets
-            .overlap(rdp.tex_image.3, 1)
-            .ok()
-            .flatten()
-            .is_some()
+            .overlapping(rdp.tex_image.3, 1)
+            .is_ok_and(|mut images| images.next().is_some())
     {
         diags.push(crate::Diagnostic {
             at: pc,

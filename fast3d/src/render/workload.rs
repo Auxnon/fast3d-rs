@@ -32,7 +32,14 @@ pub(crate) struct Workload {
 }
 
 impl Workload {
+    #[cfg_attr(not(any(test, feature = "capture")), allow(dead_code))]
     pub fn new(scene: &Scene) -> Self {
+        Self::of_pairs(scene, 0..scene.framebuffer_pairs.len())
+    }
+
+    /// The part of `scene` that draws the framebuffer pairs in `pairs`. What it draws before
+    /// its first pair belongs to the part that starts there.
+    pub fn of_pairs(scene: &Scene, pairs: std::ops::Range<usize>) -> Self {
         let triangles: Vec<_> = scene
             .draw_origins
             .iter()
@@ -44,7 +51,7 @@ impl Workload {
             .filter_map(|origin| origin.rectangle.map(|key| (key, origin)))
             .collect();
         let mut targets: Vec<TargetWorkload> = Vec::new();
-        if !scene.draw_runs.is_empty() {
+        if !scene.draw_runs.is_empty() && pairs.start == 0 {
             let mut operations = Vec::new();
             for run in &scene.draw_runs {
                 push_triangles(&mut operations, 0, &triangles, run, None);
@@ -66,7 +73,13 @@ impl Workload {
                 }
             }
         }
-        for (pair_index, pair) in scene.framebuffer_pairs.iter().enumerate() {
+        for (pair_index, pair) in scene
+            .framebuffer_pairs
+            .iter()
+            .enumerate()
+            .take(pairs.end)
+            .skip(pairs.start)
+        {
             let mut scissor = pair.active_scissor;
             let mut operations = Vec::new();
             let mut batch_start = 0;
@@ -304,6 +317,7 @@ impl SceneRenderer {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn render_into_store(
         &mut self,
         device: &wgpu::Device,
@@ -311,11 +325,25 @@ impl SceneRenderer {
         scene: &Scene,
         clear_policy: ClearPolicy,
     ) -> Option<TargetId> {
+        let pairs = 0..scene.framebuffer_pairs.len();
+        self.render_pairs_into_store(device, queue, scene, pairs, clear_policy)
+    }
+
+    /// Draws the part of `scene` in `pairs` (see [`Workload::of_pairs`]).
+    pub fn render_pairs_into_store(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        pairs: std::ops::Range<usize>,
+        clear_policy: ClearPolicy,
+    ) -> Option<TargetId> {
         self.diagnostics.clear();
         self.dropped_runs = 0;
         let preparation = self.profiling.span("render_inputs");
-        let inputs = RenderInputs::with_targets(
+        let inputs = RenderInputs::of_pairs(
             scene,
+            pairs,
             (self.fb_w, self.fb_h),
             [self.frame_serial as u32, self.dither_seed],
             &self.target_descriptors,

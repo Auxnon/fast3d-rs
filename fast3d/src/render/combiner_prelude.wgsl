@@ -60,7 +60,7 @@ struct Combiner {
     tex_enable:      u32,       // 1 if texture is enabled
     blender_mux:     u32,       // raw blender mux (other_mode_l bits [31:16]) — wired in B3
     force_blend:     u32,       // 1 if FORCE_BL is set — wired in B3
-    alpha_flags:     u32,       // low two bits: compare mode; bit 2: coverage approximation
+    alpha_flags:     u32,       // low two bits: compare mode; bit 2: coverage approximation; bit 3: store full coverage
     alpha_threshold: f32,       // blend-color alpha threshold
     prim:            vec4<f32>, // primitive color RGBA normalized
     env:             vec4<f32>, // environment color RGBA normalized
@@ -586,6 +586,13 @@ fn dither_threshold(position: vec2<u32>) -> f32 {
 // line up with the alpha-dither threshold.
 fn noise_value(position: vec2<u32>) -> f32 {
     return f32(random_byte(position, 0x6e6f6973u)) / 255.0;
+}
+
+// What a pixel stores as alpha. The RDP stores its coverage there, which is full for everything
+// drawn here, unless the render mode multiplies coverage by alpha. A blended draw outputs its own
+// alpha, for the blend equation.
+fn stored_alpha(alpha: f32) -> f32 {
+    return select(alpha, 1.0, (combiner.alpha_flags & 8u) != 0u);
 }
 
 fn alpha_discard(result: CycleResult, position: vec2<f32>) {

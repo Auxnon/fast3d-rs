@@ -121,6 +121,22 @@ pub(crate) fn unknown<M: Rdram>(c: &Cmd, cx: &mut Ctx<M>) {
 pub(crate) struct FramebufferState {
     pub targets: crate::render::framebuffers::targets::TargetDescriptors,
     pub color_image_epoch: u64,
+    /// Drawn images whose pixels are in guest memory, as written by the last pair that draws
+    /// them before the load. Loads from those read memory.
+    pub written: Vec<DrawnImage>,
+    /// The first image a load needed that isn't in guest memory yet.
+    pub wanted: Option<(
+        DrawnImage,
+        crate::render::framebuffers::targets::ImageDescriptor,
+    )>,
+}
+
+/// A color image as one pair of this walk's scene left it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DrawnImage {
+    pub address: u64,
+    /// The last of the scene's pairs that drew it, or `None` if only an earlier task did.
+    pub pair: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -215,8 +215,21 @@ impl<'a> RenderInputs<'a> {
         Self::with_targets(scene, legacy_extent, frame, &Default::default())
     }
 
+    #[cfg(any(test, feature = "capture", feature = "profiling"))]
     pub fn with_targets(
         scene: &'a Scene,
+        legacy_extent: (u32, u32),
+        frame: [u32; 2],
+        descriptors: &super::framebuffers::targets::TargetDescriptors,
+    ) -> Option<Self> {
+        let pairs = 0..scene.framebuffer_pairs.len();
+        Self::of_pairs(scene, pairs, legacy_extent, frame, descriptors)
+    }
+
+    /// The part of `scene` in `pairs` (see `Workload::of_pairs`).
+    pub fn of_pairs(
+        scene: &'a Scene,
+        pairs: std::ops::Range<usize>,
         legacy_extent: (u32, u32),
         frame: [u32; 2],
         descriptors: &super::framebuffers::targets::TargetDescriptors,
@@ -229,7 +242,7 @@ impl<'a> RenderInputs<'a> {
         {
             return None;
         }
-        let workload = super::workload::Workload::new(scene);
+        let workload = super::workload::Workload::of_pairs(scene, pairs);
         let mut result = Self {
             diagnostics: Vec::new(),
             dropped_runs: 0,

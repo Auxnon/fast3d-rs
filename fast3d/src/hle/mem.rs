@@ -119,7 +119,7 @@ pub trait Rdram {
     }
 
     /// Writes `bytes` in guest byte order at the physical `address`, for a drawn image the
-    /// renderer writes back to memory because a later task loads it into TMEM (see
+    /// renderer writes back to memory because a display list loads it into TMEM (see
     /// `Renderer::process_dl`). The default refuses, with `Unavailable`.
     fn write_bytes(&self, address: u64, bytes: &[u8]) -> Result<(), MemoryError> {
         Err(memory_error(

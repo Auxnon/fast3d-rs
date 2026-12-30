@@ -190,6 +190,20 @@ fn pick_surface_format(
     (wgpu::TextureFormat::Bgra8Unorm, None) // degenerate empty caps
 }
 
+/// The most images written back to memory for one task. Each costs a wait for the GPU and
+/// another walk of the list.
+const MAX_WRITE_BACKS: usize = 8;
+
+/// The part of a task drawn early, for the images it loads itself.
+#[derive(Default)]
+struct Drawn {
+    /// How many of the scene's framebuffer pairs.
+    pairs: usize,
+    scanout: Option<TargetId>,
+    dropped_runs: u32,
+    diags: Vec<Diagnostic>,
+}
+
 /// The public N64 renderer. Non-generic — the `Hardware` handle is a per-call parameter (spec §3).
 ///
 /// `!Send` + `!Sync` on every target: no public bound may add them (spec §3.1). The `_not_send`
@@ -638,52 +652,49 @@ impl Renderer {
         crate::hle::interp::FramebufferState {
             targets: self.inner.target_descriptors.clone(),
             color_image_epoch: self.color_image_epoch,
+            ..Default::default()
         }
     }
 
-    /// Writes back every image drawn by an earlier task that `result`'s walk failed to load
-    /// into TMEM, and forgets it as a target so loads read memory. Whether any was written.
-    fn write_back_loaded_images(
+    /// Writes the image `result`'s walk first needed in memory for a TMEM load there, after
+    /// drawing the pairs of its scene up to the one that drew it (`drawn` of them already are).
+    /// Returns whether that worked, so that a walk with the image in `written` gets further.
+    fn write_back_wanted_image(
         &mut self,
         mem: &(impl Rdram + ?Sized),
         result: &crate::hle::interp::InterpResult,
-    ) -> bool {
-        let mut images: Vec<_> = result
-            .diags
-            .iter()
-            .filter_map(|diag| match diag.kind {
-                DiagKind::UnsupportedFramebufferAccess {
-                    address,
-                    reason: crate::diag::FramebufferAccess::TextureLoad,
-                } => self
-                    .inner
-                    .target_descriptors
-                    .overlap(address, 1)
-                    .ok()
-                    .flatten()
-                    .filter(|image| !image.depth),
-                _ => None,
-            })
-            .collect();
-        images.sort_by_key(|image| image.address);
-        images.dedup();
-        let mut written = false;
-        for image in images {
-            let Some(bytes) = self.inner.read_back_color(&self.device, &self.queue, image) else {
-                continue;
-            };
-            if mem.write_bytes(image.address, &bytes).is_ok() {
-                log::info!(
-                    "wrote back the {}x{} image at {:#x} for a texture load",
-                    image.layout.width,
-                    image.height,
-                    image.address
-                );
-                self.inner.target_descriptors.forget_color(image.address);
-                written = true;
-            }
+        drawn: &mut Drawn,
+    ) -> Option<crate::hle::interp::DrawnImage> {
+        let (wanted, image) = result.framebuffers.wanted?;
+        let end = wanted.pair.map_or(0, |pair| pair + 1);
+        // A walk that was given up has no scene.
+        if end > result.scene.framebuffer_pairs.len() {
+            return None;
         }
-        written
+        if end > drawn.pairs {
+            let scanout = self.inner.render_pairs_into_store(
+                &self.device,
+                &self.queue,
+                &result.scene,
+                drawn.pairs..end,
+                self.config.clear_policy,
+            );
+            drawn.pairs = end;
+            drawn.scanout = scanout.or(drawn.scanout);
+            drawn.dropped_runs += self.inner.dropped_runs;
+            drawn.diags.extend_from_slice(&self.inner.diagnostics);
+        }
+        let bytes = self
+            .inner
+            .read_back_color(&self.device, &self.queue, image)?;
+        mem.write_bytes(image.address, &bytes).ok()?;
+        log::debug!(
+            "wrote back the {}x{} image at {:#x} for a texture load",
+            image.layout.width,
+            image.height,
+            image.address
+        );
+        Some(wanted)
     }
 
     fn process_dl_memory_observed(
@@ -728,13 +739,20 @@ impl Renderer {
             ucode.into(),
             self.data_format,
             rdp,
-            framebuffers,
+            framebuffers.clone(),
             observer,
             self.inner.profiling.clone(),
         );
-        // A list that loads an image an earlier task drew gets it written back to memory and
-        // is walked again, now loading from memory (see `render::write_back`).
-        if write_back && !observed && self.write_back_loaded_images(&mem, &result) {
+        // A list that loads an image into TMEM, drawn by an earlier task or by itself, gets it
+        // written back to memory and is walked again, now loading from memory (see
+        // `render::write_back`). The part that draws the image is drawn first, and only once.
+        let mut written = Vec::new();
+        let mut drawn = Drawn::default();
+        while write_back && !observed && written.len() < MAX_WRITE_BACKS {
+            let Some(image) = self.write_back_wanted_image(&mem, &result, &mut drawn) else {
+                break;
+            };
+            written.push(image);
             for segment in 0..16 {
                 mem.set_segment(segment, 0);
             }
@@ -744,7 +762,10 @@ impl Renderer {
                 ucode.into(),
                 self.data_format,
                 self.rdp.clone(),
-                self.interpreter_framebuffers(),
+                crate::hle::interp::FramebufferState {
+                    written: written.clone(),
+                    ..framebuffers.clone()
+                },
                 None,
                 self.inner.profiling.clone(),
             );
@@ -783,12 +804,29 @@ impl Renderer {
 
         // Rasterize into the persistent store. A draw-nothing walk returns None and leaves
         // `last_scanout_addr` UNCHANGED (spec §4 step 4). RA: clear policy from self.config.
-        let scanout = self.inner.render_into_store(
+        let pairs = result.scene.framebuffer_pairs.len();
+        let scanout = self.inner.render_pairs_into_store(
             &self.device,
             &self.queue,
             &result.scene,
+            drawn.pairs..pairs,
             self.config.clear_policy,
         );
+        let scanout = scanout.or(drawn.scanout);
+        // Images still as they were written back are read from memory by later tasks too.
+        for image in written {
+            let drew =
+                result.scene.framebuffer_pairs.iter().rposition(|pair| {
+                    pair.color_image.addr == image.address && !pair.is_depth_clear
+                });
+            if drew == image.pair {
+                self.inner.target_descriptors.forget_color(image.address);
+            }
+        }
+        for diagnostic in drawn.diags {
+            diags.emit(diagnostic);
+            result.diags.push(diagnostic);
+        }
         for &diagnostic in &self.inner.diagnostics {
             diags.emit(diagnostic);
             result.diags.push(diagnostic);
@@ -797,7 +835,7 @@ impl Renderer {
             self.last_scanout_addr = Some(addr);
             self.last_backend_was_image = is_image;
         }
-        result.dropped_runs += self.inner.dropped_runs;
+        result.dropped_runs += drawn.dropped_runs + self.inner.dropped_runs;
         let summary = result.summary(scanout.is_some());
 
         // Retained for the frame (P4 debugger reads all of them; cleared at begin_frame).
@@ -841,6 +879,25 @@ impl Renderer {
         self.frame_scenes.clear();
         self.last_scanout_addr = None;
         self.last_backend_was_image = false;
+    }
+
+    /// Writes the color image drawn at `address` back to memory now, waiting for the GPU, as a
+    /// texture load from it would. Later loads read memory. Returns whether it could.
+    ///
+    /// For a caller that leaves out the loads that would have done it: memory the game has
+    /// reused by the time of a later load would be written over.
+    pub fn write_back_image(&mut self, hw: &impl Hardware, address: u64) -> bool {
+        let Some(image) = self.inner.target_descriptors.get(address, false) else {
+            return false;
+        };
+        let Some(bytes) = self.inner.read_back_color(&self.device, &self.queue, image) else {
+            return false;
+        };
+        let written = hw.rdram().write_bytes(address, &bytes).is_ok();
+        if written {
+            self.inner.target_descriptors.forget_color(address);
+        }
+        written
     }
 
     /// Explicit frame boundary. Resets per-frame accumulation: the inner store's first-touch clear

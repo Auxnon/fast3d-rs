@@ -112,7 +112,7 @@ fn render(
 fn alpha_compare_flags_are_independent() {
     let scene = scene(0.5);
     for (compare, coverage, flags) in [
-        (AlphaCompare::Dither, false, 3),
+        (AlphaCompare::Dither, false, 3 | 8),
         (AlphaCompare::Dither, true, 7),
         (AlphaCompare::Threshold, true, 5),
         (AlphaCompare::None, true, 4),
@@ -332,7 +332,7 @@ fn alpha_dither_zero_half_one() {
         assert_eq!(
             *pixel,
             if FRAME_0[i / 64] & (1 << (i % 64)) != 0 {
-                [255, 0, 0, 128]
+                [255, 0, 0, 255]
             } else {
                 [13, 13, 20, 255]
             }
@@ -407,7 +407,7 @@ fn alpha_compare_uses_first_cycle_alpha() {
         assert_eq!(
             &pixels[..4],
             if survives {
-                &[255, 0, 0, 0]
+                &[255, 0, 0, 255]
             } else {
                 &[13, 13, 20, 255]
             }

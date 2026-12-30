@@ -49,6 +49,10 @@ fn scene_for_base(rdp: &Rdp, uv: [f32; 2], levels: u8, base: u8) -> Scene {
     assert!(diags.is_empty(), "{diags:?}");
     scene.raw_st.fill(uv);
     scene.texcoord_table.fill([1.0; 2]);
+    // Such a mode stores the alpha drawn; others store coverage.
+    for mode in &mut scene.render_modes {
+        mode.cvg_x_alpha = true;
+    }
     scene
 }
 
@@ -93,7 +97,11 @@ fn filtered_triangles_sample_pixel_corners_with_perspective() {
                     (0.75 - 0.125 * dx + 0.25 * dy) * w,
                 ];
             }
-            assert_probe(&scene, [expected; 4]);
+            // An alpha of 16 is too low for a mode that stores it: those pixels aren't drawn.
+            for mode in &mut scene.render_modes {
+                mode.cvg_x_alpha = false;
+            }
+            assert_probe(&scene, [expected, expected, expected, 255]);
         }
     }
 }

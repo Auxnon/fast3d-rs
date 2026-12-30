@@ -162,7 +162,7 @@ pub struct CombinerUniform {
     pub tex_enable: u32,       // 1 if texture is enabled, 0 otherwise
     pub blender_mux: u32,      // raw blender mux (other_mode_l bits [31:16])
     pub force_blend: u32,      // 1 if FORCE_BL is set, 0 otherwise
-    pub alpha_flags: u32, // bits 0..1: alpha compare (0=off, 1=threshold, 3=dither); bit 2: coverage
+    pub alpha_flags: u32, // bits 0..1: alpha compare (0=off, 1=threshold, 3=dither); bit 2: coverage; bit 3: store full coverage
     pub alpha_threshold: f32, // blend-color alpha threshold
     pub prim: [f32; 4],   // primitive color RGBA, normalized 0..1
     pub env: [f32; 4],    // environment color RGBA, normalized 0..1
@@ -229,6 +229,9 @@ impl CombinerUniform {
         }
     }
 
+    /// The bit of `alpha_flags` that stores full coverage as the pixel's alpha.
+    const FULL_COVERAGE: u32 = 8;
+
     fn alpha_flags(rm: &crate::hle::RenderMode) -> u32 {
         let compare = match rm.alpha_compare {
             crate::hle::AlphaCompare::None => 0,
@@ -273,7 +276,12 @@ impl CombinerUniform {
             tex_enable: if mat.tex_enable { 1 } else { 0 },
             blender_mux: rm.blender_mux as u32,
             force_blend: if rm.force_blend { 1 } else { 0 },
-            alpha_flags: Self::alpha_flags(rm),
+            alpha_flags: Self::alpha_flags(rm)
+                | if rm.fallback_class == crate::hle::BlendClass::Replace && !rm.cvg_x_alpha {
+                    Self::FULL_COVERAGE
+                } else {
+                    0
+                },
             alpha_threshold: blend_color[3],
             prim,
             env,
@@ -1160,7 +1168,9 @@ impl TexturedPipeline {
         // B3: two blend states — Replace (opaque) and AlphaOver (src_alpha / 1-src_alpha).
         // Replace: color {One, Zero, Add}, alpha {One, Zero, Add} — unchanged from Phase A.
         let replace = wgpu::BlendState::REPLACE;
-        // AlphaOver: color {SrcAlpha, OneMinusSrcAlpha, Add}, alpha {One, Zero, Add}.
+        // AlphaOver: color {SrcAlpha, OneMinusSrcAlpha, Add}, alpha {One, OneMinusSrcAlpha, Add}.
+        // The RDP stores coverage as the pixel's alpha, not the blended color's: a translucent
+        // draw over a covered pixel leaves it covered.
         // Used for G_RM_AA_ZB_XLU_SURF and similar runs on adapters without DUAL_SOURCE_BLENDING.
         let alphaover = wgpu::BlendState {
             color: wgpu::BlendComponent {
@@ -1170,7 +1180,7 @@ impl TexturedPipeline {
             },
             alpha: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
                 operation: wgpu::BlendOperation::Add,
             },
         };

@@ -7,7 +7,7 @@ use crate::hle::tmem::Tmem;
 use n64_gbi::encode::*;
 
 #[test]
-fn unset_tile_reports_effective_default_format_at_draw() {
+fn unset_tile_reads_as_intensity() {
     for configure in [false, true] {
         let mut dl = DlBuilder::new();
         let mut commands = vec![
@@ -17,7 +17,6 @@ fn unset_tile_reports_effective_default_format_at_draw() {
         if configure {
             commands.push(gdp_set_tile(0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0));
         }
-        let draw_offset = commands.len() as u64 * 8;
         commands.extend(gsp_texture_rectangle(
             0, 0, 12, 4, 3, 0, 0, 4096, 1024, false,
         ));
@@ -25,15 +24,13 @@ fn unset_tile_reports_effective_default_format_at_draw() {
         dl.list("main", &commands);
         let built = dl.finish("main");
         let result = interpret_rdram(&built.rdram, built.entry);
-        assert_eq!(
-            result.diags,
-            [Diagnostic {
-                at: u64::from(built.entry) + draw_offset,
-                kind: DiagKind::UnsupportedTextureFormat { fmt: 0, siz: 0 },
-            }]
-        );
-        assert_eq!(result.dropped_runs, 1);
-        assert!(result.scene.materials.is_empty());
+        assert_eq!(result.diags, []);
+        assert_eq!(result.dropped_runs, 0);
+        let [material] = &result.scene.materials[..] else {
+            panic!("{:?}", result.scene.materials);
+        };
+        assert_eq!((material.tex_w, material.tex_h), (1, 1));
+        assert_eq!(material.texture.decode()[..], [0; 4]);
     }
 }
 
@@ -153,6 +150,16 @@ fn unsupported_format_inventory_rejects_each_draw() {
                 continue;
             }
             let result = textured_rectangles(&[(fmt, siz)]);
+            if fmt == 0 {
+                // Not real formats, but hardware reads them as intensity.
+                let intensity = textured_rectangles(&[(4, siz)]);
+                assert_eq!(result.diags, []);
+                assert_eq!(
+                    result.scene.materials[0].texture.decode(),
+                    intensity.scene.materials[0].texture.decode()
+                );
+                continue;
+            }
             assert_eq!(
                 result.diags,
                 [Diagnostic {

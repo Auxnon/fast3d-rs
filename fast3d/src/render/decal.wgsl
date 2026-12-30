@@ -17,5 +17,5 @@ fn fs_decal(in: VsOut) -> @location(0) vec4<f32> {
     alpha_discard(r, in.clip_position.xy);
 
     depth_read_tests(in);
-    return vec4<f32>(rgb, r.alpha);
+    return vec4<f32>(rgb, stored_alpha(r.alpha));
 }

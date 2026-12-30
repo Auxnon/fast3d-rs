@@ -15,7 +15,7 @@ pub fn expected(x: u32, y: u32) -> [u8; 4] {
     if in_rect(x, y, [72, 72, 88, 88]) {
         WHITE
     } else if in_rect(x, y, [64, 64, 96, 96]) {
-        [255, 0, 0, 0]
+        RED
     } else if in_rect(x, y, [192, 144, 256, 176]) {
         CYAN
     } else if in_rect(x, y, [144, 128, 240, 192]) {

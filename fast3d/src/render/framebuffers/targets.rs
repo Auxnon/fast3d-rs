@@ -69,13 +69,14 @@ impl TargetDescriptors {
         Ok(descriptor)
     }
 
-    pub(crate) fn overlap(
+    /// The images that share memory with `length` bytes at `address`.
+    pub(crate) fn overlapping(
         &self,
         address: u64,
         length: u64,
-    ) -> Result<Option<ImageDescriptor>, DiagKind> {
+    ) -> Result<impl Iterator<Item = ImageDescriptor> + '_, DiagKind> {
         let range = checked_range(address, length)?;
-        Ok(self.0.values().copied().find(|image| {
+        Ok(self.0.values().copied().filter(move |image| {
             image
                 .range()
                 .is_ok_and(|known| range.start < known.end && known.start < range.end)
